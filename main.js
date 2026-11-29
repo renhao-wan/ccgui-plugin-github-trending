@@ -2331,15 +2331,13 @@ function useFeedbackForm(R, opts) {
     };
     const join = (a, b) => (a && b ? a + " " + b : a || b || "");
 
-    const head =
-      s.variant === "section"
-        ? h(
-            "div",
-            { className: prefix + "-section-label" },
-            h("h2", null, "反馈"),
-            h("p", null, "遇到问题或想提建议，两种方式任选其一。"),
-          )
-        : null;
+    // variant 决定外壳，三选一：
+    //   "section" —— 自带标题 + 说明 + 外框卡片（默认）。六个插件的反馈区
+    //               曾有「有标题有卡片 / 只有标题 / 两者都没有」三种形态，
+    //               用户看到的就是「有些外面有反馈字样和外框，有些没有」。
+    //   "bare"    —— 只出控件，外壳由调用方给（力扣套在自己的 settingSection 里）。
+    //   不写      —— 同 "bare"，保留旧行为。
+    const withShell = s.variant !== "bare";
 
     const body = [
       h("textarea", {
@@ -2427,12 +2425,35 @@ function useFeedbackForm(R, opts) {
       ),
     ].filter(Boolean);
 
-    if (s.variant === "section") {
+    if (withShell) {
+      // 类名统一走 `prefix-feedback-*`：外壳也是共用视觉层的一部分，
+      // 不能再让各插件用 `xx-section` 自己拼一套（wc 的 .wc-section-panel
+      // 就是这么来的——类名写了、CSS 从没写，于是没有外框）。
+      //
+      // 外面这层 wrap 只做一件事：声明容器。反馈区的折叠断点是
+      // `@container (max-width: 720px)`，而容器查询只对**容器内部的后代**生效——
+      // sp / wc / cli 的页面根元素没有 container-type，它们的反馈区就永远
+      // 不会折叠（截图里能看到前三格已经单列、后三格还是双列）。
+      // 把容器就近放，六个插件折叠的时机就一致了，也不去动插件全局布局
+      // （给页面根加 container-type 会改掉 fixed 定位的包含块）。
       return h(
-        "section",
-        { className: prefix + "-section" },
-        head,
-        h("div", { className: prefix + "-section-panel" }, body),
+        "div",
+        { className: prefix + "-feedback-wrap" },
+        h(
+          "section",
+          { className: prefix + "-feedback-section" + (c.section ? " " + c.section : "") },
+          h(
+            "div",
+            { className: prefix + "-feedback-label" },
+            h("h2", null, s.title || "反馈"),
+            h("p", null, s.description || "遇到问题或想提建议，两种方式任选其一。"),
+          ),
+          h(
+            "div",
+            { className: prefix + "-feedback-panel" + (c.panel ? " " + c.panel : "") },
+            body,
+          ),
+        ),
       );
     }
     return h("div", { className: prefix + "-feedback" }, body);
@@ -2453,6 +2474,874 @@ function useFeedbackForm(R, opts) {
     sendLabel,
     render,
   };
+}
+
+// ---- ccgui-plugin-shared/feedback-style.mjs ----
+/**
+ * 反馈区的**视觉层**——与 feedback-ui 的行为层配对，六个插件共用。
+ *
+ * 为什么必须有这一份：
+ * feedback-ui 只统一了「结构和行为」，样式一直由各插件手抄。结果是同一个
+ * 反馈区在六个插件里有六套外观：按钮高度 26 / 30 / 32 / 34 / 36px，
+ * hover 有的有有的没有，输入框圆角 6 / 7 / 9px。用户抽查三个插件就能看出
+ * 「不是一套东西」，而这恰恰是设置页最后一眼看到的地方。
+ *
+ * 更糟的是 cli-install-audit：它整套 UI 用内联 style，而**内联 style 写不出
+ * `:hover` / `:focus`**，所以那个插件的反馈按钮移上去毫无反应——交互也不一样。
+ *
+ * 和 Dropdown 那次是同一个病：五份手抄 → 抽进共用包。这里也照做，
+ * 只不过抽的是 CSS 文本而不是组件：各插件的 token 命名不同（--gt-* / --wl-*
+ * / --lc-*），色值继续由调用方通过 vars 传进来，结构、尺寸、交互一律由本库定。
+ *
+ * ## 统一的基准（从每日热点的参照实现取值）
+ *
+ * | 项 | 值 | 说明 |
+ * |---|---|---|
+ * | 控件高 | 32px | 原来 26/30/32/34/36 五种，取中位数；wc 正好是这个 |
+ * | 圆角 | 7px | 与各插件的按钮/输入框一致 |
+ * | 字号 | 13px | 12px 在高分屏上偏小，13px 是三个插件的既有值 |
+ * | 输入框最小高 | 96px | 五行正文的舒适高度 |
+ * | 焦点环 | `outline: 2px` 内缩 1px | 与各插件既有写法一致 |
+ *
+ * ## 为什么 vars 一律带中性兜底
+ *
+ * 早先有插件写 `var(--color-background-primary-default, #232326)`，兜底是
+ * **深色**，浅色主题下就成一块黑底。这里所有色值都由调用方传入；
+ * 传空则退到 `currentColor` / `rgba(127,127,127,...)` 这类**与主题无关**的中性值，
+ * 在深浅两色下都不会突兀。
+ */
+
+/** 反馈区产出的类名后缀。行为层加类名、校验层查 CSS，都以这一份为准。 */
+const FEEDBACK_CLASS_SUFFIXES = Object.freeze([
+  // 外壳：标题 + 说明 + 卡片。各插件曾有三种形态（有标题有卡片 / 有标题无卡片 /
+  // 两者都没有），用户看到的就是「有些外面有反馈字样和外框，有些没有」。
+  "section",
+  "label",
+  "panel",
+  // 只有外壳才有的容器层：给 @container 提供就近的包含块（理由见 feedbackCss）。
+  "wrap",
+  "text",
+  "row",
+  "count",
+  "quota",
+  "quota-retry",
+  "actions",
+  "issue",
+  "send",
+  "sent",
+  "status",
+]);
+
+/**
+ * 深色主题下的卡片底色覆盖。
+ *
+ * 三路适配与开发指南 §5.8 一致：`.dark` 由宿主切换类名、
+ * `html.dark` 兼容类名挂在 <html> 上的情况、`prefers-color-scheme`
+ * 覆盖系统级深色但宿主没有显式类名的情况。
+ *
+ * 只覆盖卡片底色，不覆盖别处——"跟随宿主"的插件其余部分仍用宿主的色，
+ * 这里只把它缺的那一层补上。
+ */
+function cardDarkRule(v, selector) {
+  return `/* 深色主题：卡片底色单独给一个值，否则透明页面上会露出一块白板。 */
+.dark ${selector}, html.dark ${selector} { background: ${v.cardDark}; }
+@media (prefers-color-scheme: dark) {
+  ${selector} { background: ${v.cardDark}; }
+}`;
+}
+
+/** 中性兜底值：不依赖主题，深浅两色下都成立。 */
+function neutralVars() {
+  return {
+    border: "rgba(127,127,127,.3)",
+    surface: "transparent",
+    // card 是外壳卡片的底色。与 surface 分开：输入框常要和卡片同底（透明），
+    // 但卡片本身必须有底色，否则外框里透出页面底色，看起来像没有外框。
+    card: "#ffffff",
+    raised: "rgba(127,127,127,.08)",
+    text: "inherit",
+    muted: "rgba(127,127,127,.85)",
+    accent: "#4c8dff",
+    ok: "#37b24d",
+    bad: "#e03131",
+    radius: "7px",
+    // 分节几何。默认值与 settingsCss() 的骨架**必须一致**——反馈区外壳就是
+    // 设置页分节的复制品，两者数值一分叉就会出现「反馈卡片比上下几节宽/窄」。
+    // 这组默认值在 test 里有交叉校验，改一处不改另一处会红。
+    labelWidth: "260px",
+    sectionPadding: "26px 0",
+    sectionGap: "32px",
+    panelGap: "18px",
+    panelPadding: "18px",
+    cardRadius: "12px",
+    // 折叠成单列的宽度阈值。与设置页其余分节保持一致；
+    // 各插件若自己的分节用别的值（wl 是 760），可以传自己的。
+    breakpoint: "720px",
+  };
+}
+
+/**
+ * 生成一整套反馈区 CSS。
+ *
+ * @param {string} prefix 类名前缀，与 `form.render(h, { prefix })` 保持一致
+ * @param {object} [vars] 各插件把自己的 token 映射进来；缺省走中性值
+ * @param {string} [vars.border] 边框色
+ * @param {string} [vars.surface] 控件底色（输入框、次要按钮）
+ * @param {string} [vars.card] 外壳卡片底色。和 surface 分开：输入框常与卡片同底，
+ *   但卡片自己必须有底色，否则外框里透出页面底色，看着就像没有外框。
+ * @param {string} [vars.raised] hover 底色
+ * @param {string} [vars.text] 正文色
+ * @param {string} [vars.muted] 次要文字色
+ * @param {string} [vars.accent] 强调色（焦点环、重试链接）
+ * @param {string} [vars.ok] 成功色
+ * @param {string} [vars.bad] 失败色
+ * @param {string} [vars.radius] 圆角
+ * @param {string} [vars.scope] 选择器前缀，如 `.gt-settings `；默认空
+ * @param {string} [vars.labelWidth] 左侧标签栏宽度，默认 `260px`
+ * @param {string} [vars.sectionPadding] 分节上下内边距，默认 `26px 0`
+ * @param {string} [vars.sectionGap] 左右两栏间距，默认 `32px`
+ * @param {string} [vars.panelGap] 卡片内元素间距，默认 `18px`
+ * @param {string} [vars.panelPadding] 卡片内边距，默认 `18px`
+ * @param {string} [vars.cardRadius] 卡片圆角，默认 `12px`
+ * @param {string} [vars.cardDark] 深色主题下的卡片底色。给了它就会额外产出
+ *   `.dark` / `html.dark` 两条覆盖规则（与开发指南 §5.8 的三路适配一致）。
+ *   给"跟随宿主"的插件用：它们整页是透明的，卡片必须自己深浅各给一个值，
+ *   否则深色宿主下会变成一块白板。
+ * @param {string} [vars.breakpoint] 折成单列的宽度阈值，默认 `720px`
+ * @returns {string} 可直接拼进注入 CSS 的文本
+ */
+function feedbackCss(prefix, vars) {
+  const v = Object.assign(neutralVars(), vars || {});
+  // 作用域可选：leetcode 这类整页样式会写 `.lc-settings .lc-feedback-text`
+  // 避免影响同页其它区域；cli 这种全局注入则不需要。
+  const s = prefix + "-feedback";
+  const scope = v.scope ? v.scope.trim() + " " : "";
+  const c = (name) => scope + "." + s + "-" + name;
+  // 外壳：`.xx-feedback-section` 是网格容器，label 在左、panel 在右。
+  // 这两个不挂 scope —— 它们本身就是分节容器，再嵌一层没有意义。
+  const sc = "." + s + "-section";
+
+  return `
+/* ---------- 反馈区外壳 ----------
+ * 与设置页其余分节同一套：260px 左标签、右侧卡片、顶部 1px 分隔线。
+ * 这套结构原来是各插件手写的（gt/wl/lc 有，wc/sp/cli 没有），
+ * 结果同一个「反馈」区块在不同插件里有的带标题和外框、有的一整片裸的。 */
+${c("wrap")} { container-type: inline-size; }
+${sc} {
+  display: grid; grid-template-columns: ${v.labelWidth} minmax(0, 1fr); gap: ${v.sectionGap};
+  padding: ${v.sectionPadding}; margin: 0; border-top: 1px solid ${v.border};
+}
+/* 与设置页其余分节同一条豁免：分节排在第一时不要顶部分隔线。 */
+${sc}:first-of-type { border-top: 0; padding-top: 8px; }
+${c("label")} { min-width: 0; }
+${c("label")} h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; color: ${v.text}; }
+${c("label")} p { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: ${v.muted}; }
+${c("panel")} {
+  display: flex; flex-direction: column; gap: ${v.panelGap};
+  background: ${v.card}; border: 1px solid ${v.border};
+  border-radius: ${v.cardRadius}; padding: ${v.panelPadding}; box-sizing: border-box;
+}
+${v.cardDark ? cardDarkRule(v, c("panel")) : ""}
+/* 窄屏收成一列：260px 标签栏在设计宽度以下会把输入框挤成一条最小高度都撑不住。
+ *
+ * 媒体查询和容器查询各写一条，原因是宿主把插件塞进的不一定是整窗：
+ *   - 设置页根元素带 container-type 的插件（gt / wl / lc）按**容器**宽度折叠，
+ *     和页面里其余分节同一条断点，不会出现「上面那一节已经单列、反馈区还双列」；
+ *   - 没带容器查询的插件（sp / wc / cli）退到按**视口**折叠。
+ * 两条同时存在时谁窄谁生效，语义就是「任一维度不够宽就折」。
+ *
+ * 阈值取 720：gt / lc 的分节规则就是 720，工作志是 760（略宽一点，无妨）。 */
+@media (max-width: ${v.breakpoint}) {
+  ${sc} { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 0; }
+}
+@container (max-width: ${v.breakpoint}) {
+  ${sc} { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 0; }
+}
+/* ---------- 反馈区控件 ----------
+ * 六个插件共用这一套：尺寸、圆角、hover、焦点环全部一致。
+ * 色值由调用方传入，这里只管结构与交互。 */
+${c("text")} {
+  width: 100%; min-height: 96px; box-sizing: border-box; resize: vertical;
+  padding: 9px 12px; font: inherit; font-size: 13px; line-height: 1.6;
+  border: 1px solid ${v.border}; border-radius: ${v.radius};
+  background: ${v.surface}; color: ${v.text};
+  transition: border-color 120ms ease;
+}
+${c("text")}::placeholder { color: ${v.muted}; }
+${c("text")}:hover:not(:disabled) { border-color: ${v.accent}; }
+${c("text")}:focus { outline: 2px solid ${v.accent}; outline-offset: -1px; }
+${c("text")}:disabled { opacity: .55; cursor: not-allowed; }
+
+${c("row")} {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; margin-top: 6px; font-size: 12px; color: ${v.muted};
+}
+${c("count")} { font-variant-numeric: tabular-nums; flex: none; }
+/* 额度用完时这句要能读懂，不要靠颜色区分——颜色在深浅色里不一致。 */
+${c("quota")} { text-align: right; }
+
+/* 额度区的「重试」：长得像链接但仍是按钮，键盘可达。 */
+${c("quota-retry")} {
+  margin-left: 6px; padding: 0; border: 0; background: none;
+  font: inherit; font-size: 12px; color: ${v.accent};
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+${c("quota-retry")}:hover:not(:disabled) { opacity: .8; }
+${c("quota-retry")}:disabled { opacity: .5; cursor: not-allowed; }
+${c("quota-retry")}:focus-visible { outline: 2px solid ${v.accent}; outline-offset: 2px; }
+
+${c("actions")} { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+/* <a> 当按钮用没有 <button> 的默认盒模型，补上同样的外观，
+ * 否则两个按钮在基线上对不齐。 */
+${c("issue")} {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 32px; box-sizing: border-box; padding: 0 14px;
+  border: 1px solid ${v.border}; border-radius: ${v.radius};
+  background: ${v.surface}; color: ${v.text};
+  font: inherit; font-size: 13px; line-height: 1; text-decoration: none;
+  cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease;
+}
+${c("issue")}:hover { background: ${v.raised}; border-color: ${v.accent}; }
+${c("issue")}:focus-visible { outline: 2px solid ${v.accent}; outline-offset: 2px; }
+
+${c("send")} {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 32px; box-sizing: border-box; padding: 0 14px;
+  border: 1px solid ${v.accent}; border-radius: ${v.radius};
+  background: ${v.accent}; color: #fff;
+  font: inherit; font-size: 13px; font-weight: 600; line-height: 1; cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+${c("send")}:hover:not(:disabled) { opacity: .88; }
+${c("send")}:active:not(:disabled) { opacity: .78; }
+${c("send")}:focus-visible { outline: 2px solid ${v.accent}; outline-offset: 2px; }
+${c("send")}:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 成功回执：按钮从「主操作」变成「已完成」——保留描边而不是整块变绿，
+ * 免得和「发送中」的忙碌态混淆；文字本身已改成「已发送」。
+ * opacity:1 是必须的——:disabled 的 .45 会把它又糊成灰色，等于没改。 */
+${c("sent")} {
+  border-color: ${v.ok}; background: transparent; color: ${v.ok};
+  opacity: 1; cursor: default;
+}
+${c("sent")}:hover:not(:disabled) { opacity: 1; background: transparent; }
+
+${c("status")} { margin: 10px 0 0; font-size: 13px; line-height: 1.55; }
+${c("status")}.is-ok { color: ${v.ok}; font-weight: 500; }
+${c("status")}.is-bad { color: ${v.bad}; }
+`.trim();
+}
+
+// ---- ccgui-plugin-shared/settings-style.mjs ----
+/**
+ * 设置页**骨架**的视觉层：分节（左标签 + 右卡片）、字段、页面容器。
+ *
+ * 起因：六个插件的设置页各写一份，同构的三处（每日热点 / 工作志 / 力扣）
+ * 连数值都几乎一样，只是抄自不同的时间点——
+ *   标签栏 260 / 280px，上下边距 26 / 28px，间距都是 32px，卡片都是
+ *   `background + 1px 边框 + 12px 圆角`。
+ * 另外三处（斜杠命令 / 工作区配置 / CLI）根本不是这个骨架，见 §13.4。
+ *
+ * 为什么值得抽：**反馈区的外壳本来就是分节的复制品**。上一轮把反馈区外壳
+ * 单独写了一遍，结果出现「反馈卡片和旁边几节的卡片底色不一致」这种别扭——
+ * 根因不是色值传错，而是同一套骨架存在两份实现。抽出来之后反馈区直接复用，
+ * 两份变一份，底色自然不可能再分叉。
+ *
+ * 为什么色值仍然由调用方传：三个插件的 token 体系不同（--gt-* / --wl-* /
+ * --lc-*），而且几何略有差异（工作志 280/28，其余 260/26）。骨架抽的是
+ * **结构与默认值**，差异走参数。这不是「没抽干净」——数值差异是有意的，
+ * 消失了反而会和插件页面里其余分节错位。
+ */
+
+/** 设置页骨架的类名后缀。行为层加类名、校验层查 CSS，都以这一份为准。 */
+const SETTINGS_CLASS_SUFFIXES = Object.freeze([
+  // 页面容器：宽度上限 + 纵向排列 + 容器查询基准
+  "page",
+  // 分节：左标签 + 右卡片
+  "section",
+  "label",
+  "panel",
+  // 字段：标签在上、控件在下
+  "field",
+  "field-label",
+  "field-hint",
+]);
+
+/**
+ * 表单控件基元的类名后缀（`controlCss` 产出）。
+ *
+ * 与骨架分开导出，因为骨架是「布局」、控件是「皮肤」：只有设置页用控件，
+ * 但控件也可以单独用在面板里。
+ */
+const CONTROL_CLASS_SUFFIXES = Object.freeze([
+  "input",
+  "textarea",
+  "btn",
+  "btn--primary",
+  "btn--ghost",
+  "path",
+  "path-value",
+  "path-pick",
+]);
+
+/** 骨架的中性兜底值，与 feedback-style 保持同一套语义。 */
+function neutralSettingsVars() {
+  return {
+    border: "rgba(127,127,127,.3)",
+    card: "#ffffff",
+    text: "inherit",
+    muted: "rgba(127,127,127,.85)",
+    radius: "12px",
+    // 分节几何
+    labelWidth: "260px",
+    gap: "32px",
+    sectionPadding: "26px 0",
+    panelGap: "18px",
+    panelPadding: "18px",
+    // 折叠阈值
+    breakpoint: "720px",
+    // 页面容器
+    maxWidth: "1080px",
+  };
+}
+
+/**
+ * 表单控件的中性兜底值。
+ *
+ * 与骨架分开：控件的皮肤（高度、圆角、focus 环）在全项目里是同一套，
+ * 而骨架的几何各插件可以不同。两套默认值也刻意不同——骨架圆角 12px 是卡片，
+ * 控件圆角 6px 是输入框，混用会让输入框看起来像个小卡片。
+ */
+function neutralControlVars() {
+  return {
+    border: "rgba(127,127,127,.3)",
+    surface: "transparent",
+    raised: "rgba(127,127,127,.08)",
+    text: "inherit",
+    muted: "rgba(127,127,127,.85)",
+    accent: "#4c8dff",
+    // 控件高度。设置页里三处同构的插件都是 36px，工作志行内控件是 32px——
+    // 它是两种用途，因此开成参数而不是挑一个。
+    height: "36px",
+    radius: "6px",
+    fontSize: "13px",
+    // 选择器前缀，如 ".gt-settings "。与 feedbackCss 的 scope 同一语义。
+    scope: "",
+    // 类名映射。默认产出 `${prefix}-ctl-*`；插件若已有现成类名（并已在
+    // 主界面使用），传进来即可复用规则，不必改 DOM。
+    names: null,
+  };
+}
+
+/**
+ * 默认类名映射。插件可以用 `vars.names` 逐项覆盖——
+ * 这是刻意保留的能力，不是「没抽干净」。
+ *
+ * 为什么需要覆盖：gt / wl / lc 的设置页输入框和按钮与**主界面共用类名**
+ * （gt 的搜索框也是 `.gt-input`，工作志的工具栏也是 `.wl-btn`）。
+ * 强行改名会让两套规则命中同一元素、靠书写顺序决胜负；用 scope 限定
+ * 则规则仍只有一份、DOM 零改动、主界面一条都不影响。
+ */
+function defaultControlNames(prefix) {
+  return {
+    input: prefix + "-ctl-input",
+    textarea: prefix + "-ctl-textarea",
+    btn: prefix + "-ctl-btn",
+    btnPrimary: prefix + "-ctl-btn--primary",
+    btnGhost: prefix + "-ctl-btn--ghost",
+    path: prefix + "-ctl-path",
+    pathValue: prefix + "-ctl-path-value",
+    pathPick: prefix + "-ctl-path-pick",
+  };
+}
+
+/**
+ * 生成设置页骨架 CSS。
+ *
+ * 产出的类名形如 `.xx-set-section`，与 `feedbackCss` 的 `.xx-feedback-*`
+ * 互不重叠。分节的几何值与反馈区外壳共用同一批默认值，所以两者天然对齐。
+ *
+ * @param {string} prefix 类名前缀（`gt` / `wl` / `lc`）
+ * @param {object} [vars]
+ * @param {string} [vars.border] 边框/分隔线色
+ * @param {string} [vars.card] 卡片（右侧面板）底色
+ * @param {string} [vars.text] 正文色
+ * @param {string} [vars.muted] 次要文字色
+ * @param {string} [vars.radius] 卡片圆角，默认 12px
+ * @param {string} [vars.labelWidth] 左侧标签栏宽度，默认 260px
+ * @param {string} [vars.gap] 左右两栏间距，默认 32px
+ * @param {string} [vars.sectionPadding] 分节上下内边距，默认 26px 0
+ * @param {string} [vars.panelGap] 卡片内元素间距，默认 18px
+ * @param {string} [vars.panelPadding] 卡片内边距，默认 18px
+ * @param {string} [vars.breakpoint] 折成单列的宽度阈值，默认 720px
+ * @param {string} [vars.maxWidth] 页面容器最大宽度，默认 1080px
+ * @returns {string} 可直接拼进注入 CSS 的文本
+ */
+function settingsCss(prefix, vars) {
+  const v = Object.assign(neutralSettingsVars(), vars || {});
+  const c = (name) => "." + prefix + "-set-" + name;
+  const page = c("page");
+  const section = c("section");
+
+  return `
+/* ---------- 设置页：页面容器 ----------
+ * 宽度上限 + 纵向排列 + 容器查询基准。
+ * 三路主题适配不在这里做——token 由调用方声明，本层只消费。 */
+${page} {
+  max-width: ${v.maxWidth}; margin: 0 auto;
+  display: flex; flex-direction: column;
+  color: ${v.text};
+  container-type: inline-size;
+}
+
+/* ---------- 设置页：分节（左标签 + 右卡片） ---------- */
+${section} {
+  display: grid; grid-template-columns: ${v.labelWidth} minmax(0, 1fr); gap: ${v.gap};
+  padding: ${v.sectionPadding}; margin: 0;
+  border-top: 1px solid ${v.border};
+}
+/* 排在第一的分节不要顶部分隔线，否则页面顶上多一条横线。 */
+${section}:first-of-type { border-top: 0; padding-top: 8px; }
+${c("label")} { min-width: 0; }
+${c("label")} h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; color: ${v.text}; }
+${c("label")} p { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: ${v.muted}; }
+${c("panel")} {
+  display: flex; flex-direction: column; gap: ${v.panelGap};
+  background: ${v.card}; border: 1px solid ${v.border};
+  border-radius: ${v.radius}; padding: ${v.panelPadding}; box-sizing: border-box;
+}
+
+/* ---------- 设置页：字段（标签在上、控件在下） ---------- */
+${c("field")} { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+${c("field-label")} { font-size: 14px; font-weight: 500; color: ${v.text}; }
+${c("field-hint")} { margin: 0; font-size: 12px; line-height: 1.5; color: ${v.muted}; }
+
+/* 窄屏收成一列：标签栏会把控件挤成一条。
+ * 媒体查询与容器查询各一条——宿主塞进来的不一定是整窗，
+ * 只写 @media 会在容器窄于视口时漏折。 */
+@media (max-width: ${v.breakpoint}) {
+  ${section} { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 0; }
+}
+@container (max-width: ${v.breakpoint}) {
+  ${section} { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 0; }
+}
+`.trim();
+}
+
+/**
+ * 生成**表单控件**的 CSS。
+ *
+ * 设置页骨架只管到 `.xx-set-panel` 这一层；再往里一层（输入框、按钮、路径选择）
+ * 三个同构插件是逐字相同的：
+ *
+ * ```css
+ * width: 100%; height: 36px; box-sizing: border-box; font: inherit; font-size: 13px;
+ * padding: 0 12px; border-radius: 6px;
+ * border: 1px solid var(--xx-control); background: var(--xx-surface); color: var(--xx-text);
+ * ```
+ *
+ * gt 与 lc 除了 token 名之外**一个字都不差**，wl 也是同一套、只是历史上写成 32px。
+ * 三份实现、每份三十来行，参数只有高度和圆角——和按钮 26/30/32/34/36 那次是同一个病。
+ *
+ * ## 为什么支持 scope 与类名映射
+ *
+ * 插件的 `.xx-input` / `.xx-btn` 在主界面也在用（搜索框、工具栏按钮是另一套
+ * 尺寸）。两种接入方式：
+ *
+ *   1. 默认：产出 `-ctl-*` 新类名，插件把设置页里的 DOM 改成新类名；
+ *   2. 传 `scope` + `names`：沿用插件已有的类名，规则限定在设置页作用域内。
+ *
+ * 第 2 种是给 gt / wl / lc 用的——它们设置页里的控件本来就叫 `.gt-input`
+ * 之类，改成新类名要动十几处 DOM，而挂 scope 效果完全等价（规则只有一份），
+ * 主界面一条规则都不受影响。这不是「没抽干净」，是为了不做无谓的 DOM 改动。
+ *
+ * @param {string} prefix 类名前缀
+ * @param {object} [vars]
+ * @param {string} [vars.border] 控件边框色
+ * @param {string} [vars.surface] 控件底色
+ * @param {string} [vars.raised] 只读值 / hover 底色
+ * @param {string} [vars.text] 正文色
+ * @param {string} [vars.muted] 次要文字色（占位符、只读路径）
+ * @param {string} [vars.accent] 强调色（焦点环、主按钮底色）
+ * @param {string} [vars.height] 控件高度，默认 36px
+ * @param {string} [vars.radius] 控件圆角，默认 6px
+ * @param {string} [vars.fontSize] 控件字号，默认 13px
+ * @param {string} [vars.scope] 选择器前缀，如 `.gt-settings `；默认空
+ * @param {object} [vars.names] 类名映射（不带点），缺项走 `${prefix}-ctl-*`
+ * @returns {string} 可直接拼进注入 CSS 的文本
+ */
+function controlCss(prefix, vars) {
+  const v = Object.assign(neutralControlVars(), vars || {});
+  const names = Object.assign(defaultControlNames(prefix), v.names || {});
+  const scope = v.scope ? v.scope.trim() + " " : "";
+  const sel = (key) => scope + "." + names[key];
+  // 修饰符挂在基础类后面：`.xx-btn.xx-btn--primary`。
+  // 这样同一元素写 className="xx-btn xx-btn--primary" 就能命中，
+  // 与 BEM 的写法一致，也不会误伤只挂了修饰符的元素。
+  const on = (baseKey, modKey) => sel(baseKey) + "." + names[modKey];
+
+  return `
+/* ---------- 表单控件：输入框 ----------
+ * 设置页里的单行输入一律撑满字段宽度、统一高度。
+ * 主界面那些 30/32px 的搜索框不在这套里（它们不在 scope 内，或类名不同）。 */
+${sel("input")} {
+  width: 100%; height: ${v.height}; box-sizing: border-box;
+  font: inherit; font-size: ${v.fontSize};
+  padding: 0 12px; border-radius: ${v.radius};
+  border: 1px solid ${v.border}; background: ${v.surface}; color: ${v.text};
+}
+${sel("input")}::placeholder { color: ${v.muted}; }
+${sel("input")}:focus { outline: 2px solid ${v.accent}; outline-offset: -1px; }
+${sel("input")}:disabled { opacity: .55; cursor: not-allowed; }
+
+/* 多行输入：外观同一套，只是放开高度并允许纵向拉伸。 */
+${sel("textarea")} {
+  width: 100%; box-sizing: border-box; font: inherit; font-size: ${v.fontSize};
+  line-height: 1.55; padding: 9px 12px; border-radius: ${v.radius}; resize: vertical;
+  border: 1px solid ${v.border}; background: ${v.surface}; color: ${v.text};
+}
+${sel("textarea")}::placeholder { color: ${v.muted}; }
+${sel("textarea")}:focus { outline: 2px solid ${v.accent}; outline-offset: -1px; }
+
+/* ---------- 表单控件：按钮 ----------
+ * 与输入框同高，并排放时基线对齐。 */
+${sel("btn")} {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: ${v.height}; box-sizing: border-box; padding: 0 14px;
+  font: inherit; font-size: ${v.fontSize}; line-height: 1; white-space: nowrap;
+  border: 1px solid ${v.border}; border-radius: ${v.radius};
+  background: ${v.surface}; color: ${v.text};
+  cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease;
+}
+${sel("btn")}:hover:not(:disabled) { background: ${v.raised}; }
+${sel("btn")}:disabled { opacity: .45; cursor: not-allowed; }
+${sel("btn")}:focus-visible { outline: 2px solid ${v.accent}; outline-offset: 2px; }
+/* 主按钮：实心强调色。与 feedback 的「发送反馈」同一套语义。 */
+${on("btn", "btnPrimary")} {
+  border-color: ${v.accent}; background: ${v.accent}; color: #fff; font-weight: 600;
+}
+${on("btn", "btnPrimary")}:hover:not(:disabled) { opacity: .88; }
+/* 幽灵按钮：去掉边框与底色，用于「重置 / 恢复默认」这类次要操作。 */
+${on("btn", "btnGhost")} {
+  border-color: transparent; background: transparent; color: ${v.muted};
+}
+${on("btn", "btnGhost")}:hover:not(:disabled) {
+  background: ${v.raised}; color: ${v.text};
+}
+
+/* ---------- 表单控件：路径字段 ----------
+ * 只读展示 + 选择按钮。路径只能由系统选择器产生（手打没有 grant），
+ * 所以它不是 input 而是 div——用 input 会让用户以为能编辑。 */
+${sel("path")} { display: flex; align-items: center; gap: 8px; min-width: 0; }
+${sel("pathValue")} {
+  flex: 1 1 auto; min-width: 0; height: ${v.height}; box-sizing: border-box;
+  display: block; padding: 0 12px; line-height: calc(${v.height} - 2px);
+  border: 1px solid ${v.border}; border-radius: ${v.radius};
+  background: ${v.raised}; color: ${v.text}; font-size: ${v.fontSize};
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+${sel("pathValue")}.is-empty, ${sel("pathValue")}.is-default { color: ${v.muted}; }
+${sel("pathPick")} { flex: none; }
+`.trim();
+}
+
+// ---- ccgui-plugin-shared/markdown-style.mjs ----
+/**
+ * Markdown 的**视觉层**——与 markdown-view 的结构层配对。
+ *
+ * 起因：`renderMarkdown()` 早在共用包里，类名 `${prefix}-md-*` 也统一了，
+ * 但 CSS 一直由各插件手抄。到 2026-11-29 已经漂开：
+ *
+ * | | 每日热点 | 工作区配置 | 力扣 |
+ * |---|---|---|---|
+ * | h1 / h2 | 18 / 16.5px | 16 / 14px | 14px（只到 h3） |
+ * | h4~h6 | 有 | 有 | **没有规则** |
+ * | 表格 | 下边框 + 斑马纹 | 全边框 | **没有规则** |
+ * | pre | 带边框 | 无边框 | 无边框 |
+ * | blockquote / hr | 有 | 有 | **没有规则** |
+ *
+ * 同一份 `renderMarkdown` 产出的内容，在三个插件里字号、表格、引用块全不一样。
+ * 和 feedback 第一轮「行为统一了、外观各抄一份」是同一个病，只是这次更隐蔽：
+ * 结构层早就统一了，所以没人怀疑外观层。
+ *
+ * ## 为什么正文基准取 13px
+ *
+ * 三个插件的取值是 12 / 12.5 / 13。取 13：高分屏上 12px 偏小，
+ * 且这张表最终是**报告正文**，不是辅助信息。需要更紧凑的调用方传 `fontSize`。
+ *
+ * ## 为什么表格用「横线 + 斑马纹」而不是全边框
+ *
+ * 全边框在窄面板里格子挤成一团（工作区配置就是）。横线加浅底在 400px
+ * 宽度下仍然可读，而且和列表行是同一种节奏。
+ */
+
+/** Markdown 视觉层产出的类名后缀（`${prefix}-md-` 之后的部分）。 */
+const MARKDOWN_CLASS_SUFFIXES = Object.freeze([
+  "h1", "h2", "h3", "h4", "h5", "h6",
+  "p", "list", "quote", "hr", "code", "pre", "table-wrap", "table",
+]);
+
+/** 中性兜底值：与 feedback-style 同一套语义，不依赖主题。 */
+function neutralMarkdownVars() {
+  return {
+    border: "rgba(127,127,127,.3)",
+    raised: "rgba(127,127,127,.08)",
+    text: "inherit",
+    muted: "rgba(127,127,127,.85)",
+    accent: "#4c8dff",
+    fontSize: "13px",
+    // 等宽字体。三个插件的写法略有出入（有的带 Menlo，有的带 Liberation Mono），
+    // 取并集——反正都是系统已有的，找不到就退到 monospace。
+    mono:
+      'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+  };
+}
+
+/**
+ * 生成一整套 Markdown 样式。
+ *
+ * @param {string} prefix 与 `renderMarkdown(h, text, { prefix })` 保持一致
+ * @param {object} [vars]
+ * @param {string} [vars.border] 分隔线 / 表格线 / 引用条色
+ * @param {string} [vars.raised] 行内代码 / 代码块 / 表头底色
+ * @param {string} [vars.text] 正文色
+ * @param {string} [vars.muted] 引用块文字色
+ * @param {string} [vars.accent] 链接色
+ * @param {string} [vars.fontSize] 正文字号，默认 13px
+ * @param {string} [vars.mono] 等宽字体栈
+ * @returns {string}
+ */
+function markdownCss(prefix, vars) {
+  const v = Object.assign(neutralMarkdownVars(), vars || {});
+  const c = (name) => "." + prefix + "-md-" + name;
+  const fs = v.fontSize;
+
+  return `
+/* ---------- Markdown 正文 ----------
+ * 字号基准：${fs}。各标题按同一比例缩放，别单独调某一个。 */
+${c("p")} { margin: 0 0 10px; }
+${c("p")}:last-child { margin-bottom: 0; }
+${c("h1")}, ${c("h2")}, ${c("h3")}, ${c("h4")}, ${c("h5")}, ${c("h6")} {
+  margin: 18px 0 8px; font-weight: 600; line-height: 1.35; color: ${v.text};
+}
+${c("h1")}:first-child, ${c("h2")}:first-child, ${c("h3")}:first-child { margin-top: 0; }
+${c("h1")} { font-size: calc(${fs} + 5px); }
+${c("h2")} { font-size: calc(${fs} + 3px); }
+${c("h3")} { font-size: calc(${fs} + 1px); }
+${c("h4")}, ${c("h5")}, ${c("h6")} { font-size: ${fs}; }
+
+/* 列表：解析器在缩进变化时重开一个列表，层级靠行内 marginLeft 表达，
+ * 所以这里只要「不重复给 padding」——给了会和行内缩进叠加。 */
+${c("list")} { margin: 0 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+${c("list")} ${c("list")} { margin: 4px 0 0; }
+
+${c("quote")} {
+  margin: 0 0 10px; padding: 2px 0 2px 10px;
+  border-left: 2px solid ${v.border}; color: ${v.muted};
+}
+${c("hr")} { margin: 14px 0; border: 0; border-top: 1px solid ${v.border}; }
+
+${c("code")} {
+  padding: 1px 5px; border-radius: 4px; background: ${v.raised};
+  font-family: ${v.mono}; font-size: calc(${fs} - 1px);
+}
+${c("pre")} {
+  margin: 0 0 10px; padding: 10px 12px; border-radius: 8px;
+  background: ${v.raised}; border: 1px solid ${v.border}; overflow-x: auto;
+}
+${c("pre")} code {
+  font-family: ${v.mono}; font-size: calc(${fs} - 1px); line-height: 1.6; white-space: pre;
+}
+
+/* 表格：横线 + 斑马纹，不用全边框——窄面板里全边框会把格子挤成一团。 */
+${c("table-wrap")} {
+  margin: 0 0 10px; overflow-x: auto;
+  border: 1px solid ${v.border}; border-radius: 8px;
+}
+${c("table")} {
+  width: 100%; min-width: 420px; border-collapse: collapse;
+  font-size: calc(${fs} - .5px); line-height: 1.55;
+}
+${c("table")} th, ${c("table")} td {
+  padding: 7px 10px; text-align: left; vertical-align: top;
+  border-bottom: 1px solid ${v.border}; word-break: break-word;
+}
+${c("table")} th { background: ${v.raised}; font-weight: 600; white-space: nowrap; }
+${c("table")} tbody tr:last-child td { border-bottom: 0; }
+${c("table")} tbody tr:nth-child(even) td { background: ${v.raised}; }
+
+/* 链接：正文里的链接必须是强调色，否则和普通文字分不出来。 */
+${c("p")} a, ${c("list")} a, ${c("quote")} a, ${c("table")} a { color: ${v.accent}; }
+`.trim();
+}
+
+// ---- ccgui-plugin-shared/toast-style.mjs ----
+/**
+ * 操作反馈提示（Toast）的视觉层。
+ *
+ * 六个插件里有四个各写一套：
+ *
+ * | 插件 | 形态 | 盒模型 |
+ * |---|---|---|
+ * | 工作志 | 单个提示，固定在**视口**底部居中 | `position: fixed` |
+ * | 工作区配置 | 提示栈，贴在**面板**底部 | `position: absolute` |
+ * | 力扣 | 提示栈，贴在**面板**底部 | `position: absolute` |
+ * | 斜杠命令 | 行内小标签 | 不是同一个组件，不在本层 |
+ *
+ * 前三种的「盒子」部分（内边距、圆角、字号、边框、ok/err 两态）完全重复，
+ * 只有定位方式不同。本层把这两件事拆开：
+ *
+ *   - `.xx-toast`                容器（纵向排列、间距）
+ *   - `.xx-toast--fixed`         定位：视口底部居中（工作志）
+ *   - `.xx-toast--panel`         定位：贴在父容器底部（工作区配置 / 力扣）
+ *   - `.xx-toast-line`           提示条本体
+ *   - `.xx-toast-line--ok/--err` 两种状态
+ *
+ * ## 一处必须修的隐患
+ *
+ * 工作区配置原来的写法是：
+ *
+ * ```css
+ * background: var(--color-background-primary-default, #232326);
+ * ```
+ *
+ * 兜底值是 `#232326`——**深色**。宿主没提供这个 token 时，浅色主题下就是
+ * 一块黑底黑字。这和 dropdown 那次是同一个坑（见开发指南 §5.8）。
+ * 本层的兜底一律是中性值，深色主题由 `darkSurface` 显式给。
+ */
+
+/** Toast 视觉层产出的类名后缀。 */
+const TOAST_CLASS_SUFFIXES = Object.freeze([
+  "toast",
+  "toast--fixed",
+  "toast--panel",
+  "toast-line",
+  "toast-line--ok",
+  "toast-line--err",
+]);
+
+/** 中性兜底值：不依赖主题。 */
+function neutralToastVars() {
+  return {
+    border: "rgba(127,127,127,.3)",
+    surface: "#ffffff",
+    text: "inherit",
+    muted: "rgba(127,127,127,.85)",
+    ok: "#2f9e44",
+    bad: "#d9534f",
+    // 两态描边。默认取正文边框色，调用方有更精确的值再传。
+    okBorder: "rgba(47,158,68,.35)",
+    badBorder: "rgba(217,83,79,.35)",
+    radius: "8px",
+    fontSize: "13px",
+    // 面板内定位的内缩。力扣 / 工作区配置都是 12px。
+    inset: "12px",
+    // 视口底部定位的离底距离。
+    bottom: "24px",
+    // 视口定位的最大宽度（超出就换行，不撑满整窗）。
+    maxWidth: "440px",
+    zIndex: "10",
+    // 深色主题下的提示条底色。给了才产出三路覆盖。
+    darkSurface: "",
+    // 类名映射。默认是 BEM 风格；插件沿用老类名时传进来。
+    names: null,
+  };
+}
+
+/** 深色主题下提示条底色的三路覆盖，与 feedback-style 的 cardDark 同构。 */
+function darkSurfaceRule(v, selector) {
+  return `/* 深色主题：提示条底色单独给一个值，否则深色宿主下是一块白板。
+ * 三路与开发指南 §5.8 一致：宿主切 .dark / 类名挂在 <html> / 只有系统偏好。 */
+.dark ${selector}, html.dark ${selector} { background: ${v.darkSurface}; }
+@media (prefers-color-scheme: dark) {
+  ${selector} { background: ${v.darkSurface}; }
+}`;
+}
+
+/**
+ * 生成 Toast CSS。
+ *
+ * @param {string} prefix 类名前缀
+ * @param {object} [vars]
+ * @param {string} [vars.border] 提示条边框色
+ * @param {string} [vars.surface] 提示条底色（浅色），默认 #ffffff
+ * @param {string} [vars.darkSurface] 提示条底色（深色）。给定后才产出深色覆盖。
+ * @param {string} [vars.text] 正文色
+ * @param {string} [vars.ok] 成功色
+ * @param {string} [vars.bad] 失败色
+ * @param {string} [vars.okBorder] 成功态描边色
+ * @param {string} [vars.badBorder] 失败态描边色
+ * @param {string} [vars.radius] 圆角，默认 8px
+ * @param {string} [vars.fontSize] 字号，默认 13px
+ * @param {string} [vars.inset] 面板内定位的内缩，默认 12px
+ * @param {string} [vars.bottom] 视口定位的离底距离，默认 24px
+ * @param {string} [vars.maxWidth] 视口定位的最大宽度，默认 440px
+ * @param {string} [vars.zIndex] 层级，默认 10
+ * @param {object} [vars.names] 类名映射（不带点），缺项走默认 `xx-toast*`
+ * @returns {string}
+ */
+function toastCss(prefix, vars) {
+  const v = Object.assign(neutralToastVars(), vars || {});
+  // 类名映射。默认产出 BEM 风格（`.xx-toast` / `.xx-toast--fixed` /
+  // `.xx-toast-line` / `.xx-toast-line--ok`）；插件若已有现成类名
+  // （wc / lc 的两态是 `.wc-toast-ok` 而不是 `.wc-toast-line--ok`），
+  // 传进来即可复用规则、不必改 DOM。
+  const names = Object.assign(
+    {
+      base: prefix + "-toast",
+      fixed: prefix + "-toast--fixed",
+      panel: prefix + "-toast--panel",
+      line: prefix + "-toast-line",
+      ok: prefix + "-toast-line--ok",
+      err: prefix + "-toast-line--err",
+    },
+    v.names || {},
+  );
+  const dot = (name) => "." + name;
+  const keyframes = prefix + "-toast-in";
+
+  return `
+/* ---------- 操作反馈 ---------- */
+${dot(names.base)} { display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+
+/* 贴在父容器底部：面板内的操作（刷新、保存、复制）用它。 */
+${dot(names.panel)} {
+  position: absolute; left: ${v.inset}; right: ${v.inset}; bottom: ${v.inset};
+  z-index: ${v.zIndex};
+}
+
+/* 固定在视口底部居中：页面级操作，滚到哪都看得见。 */
+${dot(names.fixed)} {
+  position: fixed; left: 50%; bottom: ${v.bottom}; transform: translateX(-50%);
+  z-index: ${v.zIndex}; width: max-content;
+  max-width: min(${v.maxWidth}, calc(100vw - 32px));
+  box-sizing: border-box;
+  animation: ${keyframes} .16s ease;
+}
+@keyframes ${keyframes} {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  ${dot(names.fixed)} { animation: none; }
+}
+
+/* 提示条本体。底色必须不透明：半透明会叠在下面的列表文字上，读不清。 */
+${dot(names.line)} {
+  padding: 9px 12px; border-radius: ${v.radius};
+  font-size: ${v.fontSize}; line-height: 1.45;
+  border: 1px solid ${v.border};
+  background: ${v.surface}; color: ${v.text};
+}
+${v.darkSurface ? darkSurfaceRule(v, dot(names.line)) : ""}
+
+/* 两态用文字色 + 描边表达，不整块染色——和反馈区的成功回执同一套克制。
+ * 描边色由调用方传 okBorder / badBorder，不用 color-mix：
+ * 那需要给每个色值再套一层 alpha，而调用方手里本来就有 rgba。 */
+${dot(names.ok)} { color: ${v.ok}; border-color: ${v.okBorder}; }
+${dot(names.err)} { color: ${v.bad}; border-color: ${v.badBorder}; }
+`.trim();
 }
 
 // ---- ccgui-plugin-shared/markdown-view.mjs ----
@@ -2899,6 +3788,131 @@ function createDropdown(getR, opts) {
               : h("div", { className: cls("empty") }, props.emptyText || "没有可选项"),
           )
         : null,
+    );
+  };
+}
+
+// ---- ccgui-plugin-shared/segmented.mjs ----
+/**
+ * 分段控件（segmented control）：一排互斥按钮，选一个值。
+ *
+ * 为什么不和 Dropdown 合并成一个组件：**语义不同**。分段控件是「能从列表里
+ * 一眼看出有几个选项」的场合用的，所以平铺；下拉是「选项多到摆不开」才用。
+ * 每日热点的注释写得很清楚——视图切换是最高频操作，收进下拉等于每次都多一次
+ * 点击，而且入口一藏起来用户根本不知道还有别的视图。
+ *
+ * 抽之前四个插件各写一份，行为和可访问性已经漂开：
+ *
+ * | 插件 | 类名 | role / aria | 禁用 | 焦点环 |
+ * |---|---|---|---|---|
+ * | 每日热点 | `gt-seg-item` + `is-on` | `role=group` + `aria-label` + `aria-pressed` | — | 有 |
+ * | 力扣 | `lc-seg-item` + `is-active` | **完全没有** | — | **没有** |
+ * | 工作志 | 裸 `<button>` + `on` | **完全没有** | 有 | **没有** |
+ * | 工作区配置 | `wc-btn` + `wc-on` | `aria-pressed`（只有一处有 `aria-label`） | 有 | **没有** |
+ *
+ * 也就是说三个插件的分段控件在屏幕阅读器里是一排没有组名、没有选中态的按钮。
+ * 这是缺陷，不是风格差异。
+ *
+ * ## 与 Dropdown 一样：只产出结构与类名，不产出 CSS
+ *
+ * 视觉形态有两种且都是有意的——
+ *
+ *   - **分离式**（gt / lc / wl）：容器 `padding: 2px; gap: 2px`，每项自带圆角
+ *   - **连体式**（wc）：容器 `overflow: hidden`，相邻项之间一条 1px 分隔线
+ *
+ * 连体式是 iOS 分段控件的经典形态，工作区配置用它是为了在最窄的面板里省下
+ * 每个按钮的左右内边距；强行统一会改变用户看得见的界面。所以类名统一、样式归插件，
+ * 类名清单见 SEGMENTED_CLASS_SUFFIXES，validate-core 据此检查插件有没有写全 CSS。
+ *
+ * ## 键盘：只用原生 Tab，不做方向键
+ *
+ * 这里用的是 toggle button 模式（`role="group"` + `aria-pressed`），不是
+ * listbox / tablist，规范允许 Tab 逐个聚焦，方向键不是必须。原生 `<button>`
+ * 自带 Tab 聚焦与 Enter / Space 激活，一行都不用写。加方向键需要 roving tabindex
+ * 与 ref 管理，收益配不上复杂度——四个插件现状也都没有。
+ */
+
+/** 分段控件会产出的全部类名后缀。 */
+const SEGMENTED_CLASS_SUFFIXES = Object.freeze(["seg", "seg-item"]);
+
+/**
+ * 造一个 Segmented 组件。
+ *
+ * `getR` 是**取 React 的函数**而不是 React 本身——插件的 `appCtx` 要等 activate
+ * 才赋值，顶层写 `createSegmented(appCtx.react, ...)` 拿到的是 null。
+ *
+ * 选项形状：`{ value, label, disabled?, title? }`
+ *   - `value` 与 Dropdown 一致，方便两处共用同一份数据。
+ *   - `disabled` 可以是布尔值，也可以用 `isDisabled(option)` 回调——语义一样，
+ *     回调那种是给「禁用条件依赖选中值或外部状态」的调用方用的（技能四态里
+ *     「跟随」会因团队层已禁用而变灰）。
+ *   - `title` 落到按钮的 title 属性。分段按钮只有两三个字，光看字判断不了
+ *     后果，悬停要给完整说明。
+ *
+ * 默认**点当前项不重发 onChange**：分段控件是单选语义（radio），重选没有意义；
+ * 而调用方那边通常是一次写盘或网络请求，重发等于白跑一趟。
+ * 少数「再点一次回到默认」的交互（工作区配置的记忆页：点「仅正文」两下回分栏）
+ * 传 `allowReselect: true` 打开。
+ *
+ * @param {() => object} getR  返回 { createElement }
+ * @param {{ prefix: string }} opts  prefix 决定类名，如 "gt" → gt-seg / gt-seg-item
+ */
+function createSegmented(getR, opts) {
+  const prefix = (opts && opts.prefix) || "seg";
+  const base = prefix + "-seg";
+
+  return function Segmented(props) {
+    const R = getR();
+    const h = R.createElement;
+
+    const options = Array.isArray(props.options) ? props.options : [];
+    const value = props.value == null ? "" : String(props.value);
+
+    /**
+     * 统一的禁用判断。每个用到「这一项能不能点」的地方都走它，
+     * 不要有的地方读 `option.disabled`、有的地方调回调——两套判断迟早分叉。
+     */
+    const disabledOf = (option) => {
+      if (!option) return true;
+      if (typeof props.isDisabled === "function") return Boolean(props.isDisabled(option));
+      return Boolean(option.disabled);
+    };
+
+    return h(
+      "div",
+      {
+        // className 透传：调用方常靠它做布局（`.wl-range .wl-seg` 的宽度约束）。
+        className: base + (props.className ? " " + props.className : ""),
+        // 组名必须有：没有 aria-label 的 role=group 在屏幕阅读器里会被跳过，
+        // 用户听到的只是几颗孤立的按钮。
+        role: "group",
+        "aria-label": props.ariaLabel || undefined,
+      },
+      options.map((option) => {
+        const on = String(option.value) === value;
+        const disabled = Boolean(props.disabled) || disabledOf(option);
+        return h(
+          "button",
+          {
+            key: String(option.value),
+            type: "button",
+            className: base + "-item" + (on ? " is-on" : ""),
+            disabled,
+            title: option.title || undefined,
+            // 选中态的两条通道：`is-on` 给 CSS，`aria-pressed` 给读屏。
+            // 只写视觉的话，读屏用户完全听不出当前停在哪个视图上。
+            "aria-pressed": on ? "true" : "false",
+            onClick: () => {
+              if (disabled) return;
+              // 点当前项默认不重发 onChange：调用方那边通常是一次网络请求或写盘。
+              // `allowReselect` 给「再点一次回到默认」的交互留口子。
+              if (!props.allowReselect && String(option.value) === value) return;
+              props.onChange(option.value);
+            },
+          },
+          option.label,
+        );
+      }),
     );
   };
 }
@@ -5284,31 +6298,9 @@ function FilterBar({ snap, total }) {
  *
  * 窄屏才降级：时间档换成一个紧凑下拉（新星库与随便看看没有时间档，
  * 所以这一格在它们下面整个不出现），视图那组在任何宽度都保持原样。
+ *
+ * 组件本体在共用包 ccgui-plugin-shared/segmented（只出结构与 ARIA，CSS 仍在本文件）。
  */
-function Segmented(props) {
-  const h = appCtx.react.createElement;
-  return h(
-    "div",
-    {
-      className: "gt-seg",
-      role: "group",
-      "aria-label": props.label,
-    },
-    (props.items || []).map((it) =>
-      h(
-        "button",
-        {
-          key: it.key,
-          type: "button",
-          className: "gt-seg-item" + (it.key === props.value ? " is-on" : ""),
-          onClick: () => props.onChange(it.key),
-          "aria-pressed": it.key === props.value ? "true" : "false",
-        },
-        it.label,
-      ),
-    ),
-  );
-}
 
 /**
  * 「更多」菜单：窄屏下收走低频动作（复制 Markdown、设置）。
@@ -5524,13 +6516,13 @@ function Toolbar({ snap, ctx }) {
     // 视图切换永远平铺、永远单击可用：这是最高频的操作，也是「还有别的视图」
     // 的唯一入口。
     h(Segmented, {
-      label: "数据视图",
+      ariaLabel: "数据视图",
       value: snap.view,
       onChange: onView,
-      items: [
-        { key: "trending", label: VIEW_LABEL.trending },
-        { key: "rising", label: VIEW_LABEL.rising },
-        { key: "browse", label: VIEW_LABEL.browse },
+      options: [
+        { value: "trending", label: VIEW_LABEL.trending },
+        { value: "rising", label: VIEW_LABEL.rising },
+        { value: "browse", label: VIEW_LABEL.browse },
       ],
     }),
     // 时间档宽屏平铺、窄屏换成紧凑下拉。两份都渲染、由 @container 决定谁可见：
@@ -5541,10 +6533,10 @@ function Toolbar({ snap, ctx }) {
           "div",
           { className: "gt-period" },
           h("span", { className: "gt-period-seg" }, h(Segmented, {
-            label: "时间档",
+            ariaLabel: "时间档",
             value: snap.settings.period,
             onChange: onPeriod,
-            items: PERIODS,
+            options: PERIODS.map((p) => ({ value: p.key, label: p.label })),
           })),
           h("span", { className: "gt-period-dd" }, h(Dropdown, {
             items: PERIODS.map((p) => ({ value: p.key, label: p.label })),
@@ -6022,15 +7014,16 @@ function usePopover() {
  * 主题下变成黑块）。现在结构与类名只有一份，prefix 决定前缀，CSS 仍归本插件。
  */
 const Dropdown = createDropdown(() => appCtx.react, { prefix: "gt" });
+const Segmented = createSegmented(() => appCtx.react, { prefix: "gt" });
 
 function segField(label, control, hint) {
   const h = appCtx.react.createElement;
   return h(
     "div",
-    { className: "gt-field" },
-    h("label", null, label),
+    { className: "gt-set-field" },
+    h("label", { className: "gt-set-field-label" }, label),
     control,
-    hint ? h("span", { className: "gt-hint" }, hint) : null,
+    hint ? h("span", { className: "gt-set-field-hint" }, hint) : null,
   );
 }
 
@@ -6103,6 +7096,8 @@ function FeedbackSection() {
 
   return form.render(h, {
     prefix: "gt",
+    // 外壳（「反馈」标题 + 说明 + 外框卡片）由共用层统一出，
+    // 与设置页其余分节同一套 260px 左标签 + 右侧卡片。
     variant: "section",
     rows: 5,
     classes: {
@@ -6111,9 +7106,10 @@ function FeedbackSection() {
       secondaryBtn: "gt-btn",
       hint: "gt-hint",
       note: "gt-note-line",
-      linkBtn: "gt-link-btn",
-      // 正文为空时 Issue 链接弱化成不可点的样子（判断由共用层统一做）。
-      muted: "gt-btn--muted",
+      // 额度的「重试」链接与 Issue 的弱化态由共用视觉层提供默认样式
+      // （.gt-feedback-quota-retry / .gt-feedback-issue），这里不再传自己的类。
+      linkBtn: "",
+      muted: "",
     },
   });
 }
@@ -6620,16 +7616,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "显示"),
         h("p", null, "打开面板时看到的默认视图与时间档。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         segField(
           "默认时间档",
           h(Dropdown, { items: periodItems, value: form.period, onChange: (v) => patch("period", v) }),
@@ -6654,16 +7650,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "中文解读"),
         h("p", null, "只有点「生成解读」时才调用模型，其余时间不耗 token。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         segField(
           "引擎",
           h(Dropdown, {
@@ -6710,16 +7706,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "讨论提示词"),
         h("p", null, "点榜单某行的「讨论」时发给模型的那段话。可以存几份不同角度，选一份当默认。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         // 续接策略放在提示词之前：它决定「点一下会发生什么」，比提示词更早要回答。
         segField(
           "再点同一个仓库时",
@@ -6736,16 +7732,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "网络"),
         h("p", null, "只访问 github.com、api.github.com 与 raw.githubusercontent.com。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         h(
           "p",
           { className: "gt-note-line" },
@@ -7107,59 +8103,22 @@ const CSS = `
 /* README 的一级标题和仓库名重复，而且比行标题还大，压到次要位置。 */
 .gt-readme-body .gt-md-h1 { font-size: 14px; }
 
-/* 解读正文里的 Markdown。只覆盖本插件自己的类名，不影响宿主样式。
- * 正文是 13px，标题梯度要拉到能一眼分节——模型最爱写三级标题，只比正文大
- * 1px 的话读起来和段落没区别。 */
-.gt-md-p { margin: 0 0 10px; }
-.gt-md-h1, .gt-md-h2, .gt-md-h3, .gt-md-h4, .gt-md-h5, .gt-md-h6 {
-  margin: 18px 0 8px; font-weight: 600; line-height: 1.35;
-}
-.gt-md-h1 { font-size: 18px; }
-.gt-md-h2 { font-size: 16.5px; }
-.gt-md-h3 { font-size: 15px; }
-.gt-md-h4 { font-size: 14px; }
-.gt-md-h5, .gt-md-h6 { font-size: 13px; }
-.gt-md-list { margin: 0 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
-.gt-md-list .gt-md-list { margin: 4px 0 0; }
-.gt-md-quote {
-  margin: 0 0 10px; padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--gt-border); color: var(--gt-muted);
-}
-.gt-md-hr { margin: 14px 0; border: 0; border-top: 1px solid var(--gt-border); }
-.gt-md-code {
-  padding: 1px 5px; border-radius: 4px; background: var(--gt-raised);
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 12px;
-}
-.gt-md-pre {
-  margin: 0 0 10px; padding: 10px 12px; border-radius: 8px;
-  background: var(--gt-raised); border: 1px solid var(--gt-border);
-  overflow-x: auto;
-}
-.gt-md-pre code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 12px; line-height: 1.6; white-space: pre;
-}
-/* 表格外壳负责横向滚动：解读面板在窄窗口里不能把整页撑宽 */
-.gt-md-table-wrap {
-  margin: 0 0 10px; overflow-x: auto;
-  border: 1px solid var(--gt-border); border-radius: 8px;
-}
-/* 宽度 100% 让宽窗口铺满；min-width 是内容下限——窄窗口里宁可横向滚动，
- * 也不要把四列中文挤成一条条竖排。 */
-.gt-md-table { width: 100%; min-width: 420px; border-collapse: collapse; font-size: 12.5px; line-height: 1.55; }
-.gt-md-table th, .gt-md-table td {
-  padding: 7px 10px; text-align: left; vertical-align: top;
-  border-bottom: 1px solid var(--gt-border); word-break: break-word;
-}
-.gt-md-table th { background: var(--gt-raised); font-weight: 600; white-space: nowrap; }
-.gt-md-table tbody tr:last-child td { border-bottom: 0; }
-.gt-md-table tbody tr:nth-child(even) td { background: var(--gt-raised); }
+/* 解读正文里的 Markdown。结构与类名来自共用包 markdown-view，
+ * 视觉规则来自共用包 markdown-style——此处不再手写一套。 */
+${markdownCss("gt", {
+  border: "var(--gt-border)",
+  raised: "var(--gt-raised)",
+  muted: "var(--gt-muted)",
+  accent: "var(--gt-accent)",
+})}
 .gt-digest-body a { color: var(--gt-accent); }
 .gt-settings {
   --gt-control: #d4d4d4;
   --gt-text: #0a0a0a; --gt-muted: #6b6b6b; --gt-border: #e6e6e6;
   --gt-surface: #ffffff; --gt-raised: #f6f7f9; --gt-accent: #1d5fbf;
+  /* 正/负色。原先进在 .gt-root 上，而设置页是独立的 .gt-settings 容器、
+   * 不是 .gt-root 的后代，反馈区的「已发送」就取不到它、退成继承色（截图里是黑的）。 */
+  --gt-positive: #2e7d32; --gt-negative: #c4242a;
   max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column;
   color: var(--gt-text); font-size: 14px; line-height: 1.6;
   container-type: inline-size;
@@ -7167,56 +8126,49 @@ const CSS = `
 .dark .gt-settings, .dark.gt-settings {
   --gt-text: #f2f3f5; --gt-muted: #a3a7ad; --gt-border: #2a2d32;
   --gt-surface: #17191c; --gt-raised: #1d2024; --gt-control: #3a3e44;
-  --gt-accent: #5b9bf0;
+  --gt-accent: #5b9bf0; --gt-positive: #4fc27a; --gt-negative: #e5566f;
 }
 @media (prefers-color-scheme: dark) {
   .gt-settings {
     --gt-text: #f2f3f5; --gt-muted: #a3a7ad; --gt-border: #2a2d32;
     --gt-surface: #17191c; --gt-raised: #1d2024; --gt-control: #3a3e44;
-    --gt-accent: #5b9bf0;
+    --gt-accent: #5b9bf0; --gt-positive: #4fc27a; --gt-negative: #e5566f;
   }
 }
 .gt-settings-intro { margin: 0 0 8px; font-size: 13px; color: var(--gt-muted); }
-.gt-section {
-  display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 32px;
-  padding: 26px 0; border-top: 1px solid var(--gt-border);
-}
-.gt-section:first-of-type { border-top: 0; padding-top: 8px; }
-.gt-section-label h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; }
-.gt-section-label p { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: var(--gt-muted); }
-.gt-section-panel {
-  display: flex; flex-direction: column; gap: 18px;
-  background: var(--gt-surface); border: 1px solid var(--gt-border);
-  border-radius: 12px; padding: 18px;
-}
-.gt-field { display: flex; flex-direction: column; gap: 6px; }
-.gt-field > label { font-size: 14px; font-weight: 500; }
-.gt-field .gt-hint { font-size: 12px; line-height: 1.5; color: var(--gt-muted); }
-.gt-settings .gt-input {
-  width: 100%; height: 36px; box-sizing: border-box; font: inherit; font-size: 13px;
-  padding: 0 12px; border-radius: 6px;
-  border: 1px solid var(--gt-control); background: var(--gt-surface); color: var(--gt-text);
-}
-.gt-settings .gt-input::placeholder { color: var(--gt-muted); }
-.gt-settings .gt-input:focus { outline: 2px solid var(--gt-accent); outline-offset: -1px; }
-.gt-settings .gt-path { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.gt-settings .gt-btn {
-  height: 36px; padding: 0 14px; font-size: 13px; border-radius: 6px;
-  border: 1px solid var(--gt-control); background: var(--gt-surface); color: var(--gt-text);
-}
-.gt-settings .gt-btn:hover:not(:disabled) { background: var(--gt-raised); }
-.gt-settings .gt-btn.ghost { border-color: transparent; background: transparent; color: var(--gt-muted); }
-.gt-settings .gt-btn.ghost:hover:not(:disabled) { background: var(--gt-raised); color: var(--gt-text); }
-.gt-settings .gt-path-pick { flex: none; }
-/* 路径字段：只读展示 + 文件夹选择按钮，路径只能通过系统选择器产生 */
-.gt-settings .gt-path-value {
-  flex: 1 1 auto; min-width: 0; height: 36px; box-sizing: border-box;
-  display: block; padding: 0 12px; line-height: 34px;
-  border: 1px solid var(--gt-control); border-radius: 6px;
-  background: var(--gt-raised); color: var(--gt-text); font-size: 13px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.gt-settings .gt-path-value.is-empty { color: var(--gt-muted); }
+/* 设置页骨架（分节 / 字段 / 页面容器）来自共用视觉层 settings-style。
+   以前这里手写了一份，反馈区外壳又写了一份，两份数值一样但随时会漂开。 */
+${settingsCss("gt", {
+  border: "var(--gt-border)",
+  card: "var(--gt-surface)",
+  text: "var(--gt-text)",
+  muted: "var(--gt-muted)",
+})}
+/* 设置页字段改用骨架的 gt-set-field 三件套后，手写的 gt-field 已无元素使用。
+ * gt-hint 仍被「提示词」「Token」两处正文引用，所以补一条独立规则，
+ * 不再依赖早已不存在的 .gt-field 祖先。 */
+.gt-hint { font-size: 12px; line-height: 1.5; color: var(--gt-muted); }
+/* 设置页里的表单控件：输入框 / 按钮 / 路径字段。
+ * 皮肤来自共用包 controlCss。这里给名字映射而不是改 DOM——gt 的搜索框、
+ * 工具栏按钮与设置页共用 .gt-input / .gt-btn，用 scope 限定后主界面不受影响。 */
+${controlCss("gt", {
+  border: "var(--gt-control)",
+  surface: "var(--gt-surface)",
+  raised: "var(--gt-raised)",
+  text: "var(--gt-text)",
+  muted: "var(--gt-muted)",
+  accent: "var(--gt-accent)",
+  scope: ".gt-settings",
+  names: {
+    input: "gt-input",
+    btn: "gt-btn",
+    btnPrimary: "gt-btn--primary",
+    btnGhost: "ghost",
+    path: "gt-path",
+    pathValue: "gt-path-value",
+    pathPick: "gt-path-pick",
+  },
+})}
 
 /* 讨论提示词：一份一行的折叠列表。默认那份只在收起时也一眼可见，
  * 因为「点讨论会用哪份」是这一节唯一不能猜的信息。 */
@@ -7362,52 +8314,24 @@ const CSS = `
 }
 .gt-settings-foot { font-size: 12px; color: var(--gt-muted); margin: 16px 0 0; }
 
-.gt-feedback-text {
-  width: 100%; min-height: 96px; resize: vertical;
-  font-family: inherit; font-size: 13px; line-height: 1.6;
-}
-/* ---- 反馈区 ---- */
-.gt-feedback-row {
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: 12px; margin-top: 6px;
-}
-.gt-feedback-count { font-variant-numeric: tabular-nums; }
-/* 额度用完时这句要能读懂，不要靠颜色区分——颜色在深浅色里不一致。 */
-.gt-feedback-quota { text-align: right; }
-/* 额度区的「重试」：长得像链接但仍是按钮，键盘可达。 */
-.gt-link-btn {
-  margin-left: 6px; padding: 0; border: 0; background: none;
-  font: inherit; font-size: 12px; color: var(--gt-accent);
-  text-decoration: underline; cursor: pointer;
-}
-.gt-link-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.gt-link-btn:focus-visible { outline: 2px solid var(--gt-accent); outline-offset: 2px; }
-.gt-feedback-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-/* <a> 当按钮用时没有 <button> 的默认盒模型，补上同样的外观。 */
-.gt-feedback-issue {
-  border: 1px solid var(--gt-border);
-  background: var(--gt-surface);
-  color: var(--gt-text);
-  text-decoration: none;
-  padding: 6px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.4;
-}
-.gt-feedback-issue:hover { background: var(--gt-raised); }
-.gt-feedback-status { margin: 10px 0 0; font-size: 13px; }
-.gt-feedback-status.is-ok { color: var(--gt-positive); font-weight: 500; }
-.gt-feedback-status.is-bad { color: var(--gt-negative); }
-/* 成功回执：按钮从「主操作」变成「已完成」——保留绿边而不是整块变绿，
- * 免得和「发送中」的忙碌态混淆；文字本身已改成「已发送」。 */
-.gt-btn.gt-feedback-sent {
-  border-color: var(--gt-positive);
-  color: var(--gt-positive);
-  background: transparent;
-  /* 继承 :disabled 的 0.45 会把它又变灰，那就白改了。 */
-  opacity: 1;
-  cursor: default;
-}
+/* ---- 反馈区 ----
+   尺寸、圆角、hover、焦点环、成功态全部由共用视觉层生成，
+   这里只把本插件的 token 映射进去。手抄的后果是六个插件各有一套外观
+   （按钮 26/30/32/34/36px），改一处漏五处。 */
+${feedbackCss("gt", {
+  border: "var(--gt-control)",
+  surface: "var(--gt-surface)",
+  raised: "var(--gt-raised)",
+  text: "var(--gt-text)",
+  muted: "var(--gt-muted)",
+  accent: "var(--gt-accent)",
+  ok: "var(--gt-positive)",
+  bad: "var(--gt-negative)",
+  radius: "6px",
+  scope: ".gt-settings",
+  // 外框卡片与设置页其余分节同底
+  card: "var(--gt-surface)",
+})}
 
 /* 工具栏分三档，断点来自实测的「装不下」宽度（内容宽 + 左右各 18px 内边距）：
  *
@@ -7428,9 +8352,6 @@ const CSS = `
 }
 @container (max-width: 594px) {
   .gt-stamp { display: none; }
-}
-@container (max-width: 720px) {
-  .gt-section { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px 0; }
 }
 @container (max-width: 520px) {
   .gt-row { padding: 8px 6px; }

@@ -2397,31 +2397,9 @@ function FilterBar({ snap, total }) {
  *
  * 窄屏才降级：时间档换成一个紧凑下拉（新星库与随便看看没有时间档，
  * 所以这一格在它们下面整个不出现），视图那组在任何宽度都保持原样。
+ *
+ * 组件本体在共用包 ccgui-plugin-shared/segmented（只出结构与 ARIA，CSS 仍在本文件）。
  */
-function Segmented(props) {
-  const h = appCtx.react.createElement;
-  return h(
-    "div",
-    {
-      className: "gt-seg",
-      role: "group",
-      "aria-label": props.label,
-    },
-    (props.items || []).map((it) =>
-      h(
-        "button",
-        {
-          key: it.key,
-          type: "button",
-          className: "gt-seg-item" + (it.key === props.value ? " is-on" : ""),
-          onClick: () => props.onChange(it.key),
-          "aria-pressed": it.key === props.value ? "true" : "false",
-        },
-        it.label,
-      ),
-    ),
-  );
-}
 
 /**
  * 「更多」菜单：窄屏下收走低频动作（复制 Markdown、设置）。
@@ -2637,13 +2615,13 @@ function Toolbar({ snap, ctx }) {
     // 视图切换永远平铺、永远单击可用：这是最高频的操作，也是「还有别的视图」
     // 的唯一入口。
     h(Segmented, {
-      label: "数据视图",
+      ariaLabel: "数据视图",
       value: snap.view,
       onChange: onView,
-      items: [
-        { key: "trending", label: VIEW_LABEL.trending },
-        { key: "rising", label: VIEW_LABEL.rising },
-        { key: "browse", label: VIEW_LABEL.browse },
+      options: [
+        { value: "trending", label: VIEW_LABEL.trending },
+        { value: "rising", label: VIEW_LABEL.rising },
+        { value: "browse", label: VIEW_LABEL.browse },
       ],
     }),
     // 时间档宽屏平铺、窄屏换成紧凑下拉。两份都渲染、由 @container 决定谁可见：
@@ -2654,10 +2632,10 @@ function Toolbar({ snap, ctx }) {
           "div",
           { className: "gt-period" },
           h("span", { className: "gt-period-seg" }, h(Segmented, {
-            label: "时间档",
+            ariaLabel: "时间档",
             value: snap.settings.period,
             onChange: onPeriod,
-            items: PERIODS,
+            options: PERIODS.map((p) => ({ value: p.key, label: p.label })),
           })),
           h("span", { className: "gt-period-dd" }, h(Dropdown, {
             items: PERIODS.map((p) => ({ value: p.key, label: p.label })),
@@ -3135,15 +3113,16 @@ function usePopover() {
  * 主题下变成黑块）。现在结构与类名只有一份，prefix 决定前缀，CSS 仍归本插件。
  */
 const Dropdown = createDropdown(() => appCtx.react, { prefix: "gt" });
+const Segmented = createSegmented(() => appCtx.react, { prefix: "gt" });
 
 function segField(label, control, hint) {
   const h = appCtx.react.createElement;
   return h(
     "div",
-    { className: "gt-field" },
-    h("label", null, label),
+    { className: "gt-set-field" },
+    h("label", { className: "gt-set-field-label" }, label),
     control,
-    hint ? h("span", { className: "gt-hint" }, hint) : null,
+    hint ? h("span", { className: "gt-set-field-hint" }, hint) : null,
   );
 }
 
@@ -3216,6 +3195,8 @@ function FeedbackSection() {
 
   return form.render(h, {
     prefix: "gt",
+    // 外壳（「反馈」标题 + 说明 + 外框卡片）由共用层统一出，
+    // 与设置页其余分节同一套 260px 左标签 + 右侧卡片。
     variant: "section",
     rows: 5,
     classes: {
@@ -3224,9 +3205,10 @@ function FeedbackSection() {
       secondaryBtn: "gt-btn",
       hint: "gt-hint",
       note: "gt-note-line",
-      linkBtn: "gt-link-btn",
-      // 正文为空时 Issue 链接弱化成不可点的样子（判断由共用层统一做）。
-      muted: "gt-btn--muted",
+      // 额度的「重试」链接与 Issue 的弱化态由共用视觉层提供默认样式
+      // （.gt-feedback-quota-retry / .gt-feedback-issue），这里不再传自己的类。
+      linkBtn: "",
+      muted: "",
     },
   });
 }
@@ -3733,16 +3715,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "显示"),
         h("p", null, "打开面板时看到的默认视图与时间档。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         segField(
           "默认时间档",
           h(Dropdown, { items: periodItems, value: form.period, onChange: (v) => patch("period", v) }),
@@ -3767,16 +3749,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "中文解读"),
         h("p", null, "只有点「生成解读」时才调用模型，其余时间不耗 token。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         segField(
           "引擎",
           h(Dropdown, {
@@ -3823,16 +3805,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "讨论提示词"),
         h("p", null, "点榜单某行的「讨论」时发给模型的那段话。可以存几份不同角度，选一份当默认。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         // 续接策略放在提示词之前：它决定「点一下会发生什么」，比提示词更早要回答。
         segField(
           "再点同一个仓库时",
@@ -3849,16 +3831,16 @@ function SettingsSection() {
 
     h(
       "section",
-      { className: "gt-section" },
+      { className: "gt-set-section" },
       h(
         "div",
-        { className: "gt-section-label" },
+        { className: "gt-set-label" },
         h("h2", null, "网络"),
         h("p", null, "只访问 github.com、api.github.com 与 raw.githubusercontent.com。"),
       ),
       h(
         "div",
-        { className: "gt-section-panel" },
+        { className: "gt-set-panel" },
         h(
           "p",
           { className: "gt-note-line" },
@@ -4220,59 +4202,22 @@ const CSS = `
 /* README 的一级标题和仓库名重复，而且比行标题还大，压到次要位置。 */
 .gt-readme-body .gt-md-h1 { font-size: 14px; }
 
-/* 解读正文里的 Markdown。只覆盖本插件自己的类名，不影响宿主样式。
- * 正文是 13px，标题梯度要拉到能一眼分节——模型最爱写三级标题，只比正文大
- * 1px 的话读起来和段落没区别。 */
-.gt-md-p { margin: 0 0 10px; }
-.gt-md-h1, .gt-md-h2, .gt-md-h3, .gt-md-h4, .gt-md-h5, .gt-md-h6 {
-  margin: 18px 0 8px; font-weight: 600; line-height: 1.35;
-}
-.gt-md-h1 { font-size: 18px; }
-.gt-md-h2 { font-size: 16.5px; }
-.gt-md-h3 { font-size: 15px; }
-.gt-md-h4 { font-size: 14px; }
-.gt-md-h5, .gt-md-h6 { font-size: 13px; }
-.gt-md-list { margin: 0 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
-.gt-md-list .gt-md-list { margin: 4px 0 0; }
-.gt-md-quote {
-  margin: 0 0 10px; padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--gt-border); color: var(--gt-muted);
-}
-.gt-md-hr { margin: 14px 0; border: 0; border-top: 1px solid var(--gt-border); }
-.gt-md-code {
-  padding: 1px 5px; border-radius: 4px; background: var(--gt-raised);
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 12px;
-}
-.gt-md-pre {
-  margin: 0 0 10px; padding: 10px 12px; border-radius: 8px;
-  background: var(--gt-raised); border: 1px solid var(--gt-border);
-  overflow-x: auto;
-}
-.gt-md-pre code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 12px; line-height: 1.6; white-space: pre;
-}
-/* 表格外壳负责横向滚动：解读面板在窄窗口里不能把整页撑宽 */
-.gt-md-table-wrap {
-  margin: 0 0 10px; overflow-x: auto;
-  border: 1px solid var(--gt-border); border-radius: 8px;
-}
-/* 宽度 100% 让宽窗口铺满；min-width 是内容下限——窄窗口里宁可横向滚动，
- * 也不要把四列中文挤成一条条竖排。 */
-.gt-md-table { width: 100%; min-width: 420px; border-collapse: collapse; font-size: 12.5px; line-height: 1.55; }
-.gt-md-table th, .gt-md-table td {
-  padding: 7px 10px; text-align: left; vertical-align: top;
-  border-bottom: 1px solid var(--gt-border); word-break: break-word;
-}
-.gt-md-table th { background: var(--gt-raised); font-weight: 600; white-space: nowrap; }
-.gt-md-table tbody tr:last-child td { border-bottom: 0; }
-.gt-md-table tbody tr:nth-child(even) td { background: var(--gt-raised); }
+/* 解读正文里的 Markdown。结构与类名来自共用包 markdown-view，
+ * 视觉规则来自共用包 markdown-style——此处不再手写一套。 */
+${markdownCss("gt", {
+  border: "var(--gt-border)",
+  raised: "var(--gt-raised)",
+  muted: "var(--gt-muted)",
+  accent: "var(--gt-accent)",
+})}
 .gt-digest-body a { color: var(--gt-accent); }
 .gt-settings {
   --gt-control: #d4d4d4;
   --gt-text: #0a0a0a; --gt-muted: #6b6b6b; --gt-border: #e6e6e6;
   --gt-surface: #ffffff; --gt-raised: #f6f7f9; --gt-accent: #1d5fbf;
+  /* 正/负色。原先进在 .gt-root 上，而设置页是独立的 .gt-settings 容器、
+   * 不是 .gt-root 的后代，反馈区的「已发送」就取不到它、退成继承色（截图里是黑的）。 */
+  --gt-positive: #2e7d32; --gt-negative: #c4242a;
   max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column;
   color: var(--gt-text); font-size: 14px; line-height: 1.6;
   container-type: inline-size;
@@ -4280,56 +4225,49 @@ const CSS = `
 .dark .gt-settings, .dark.gt-settings {
   --gt-text: #f2f3f5; --gt-muted: #a3a7ad; --gt-border: #2a2d32;
   --gt-surface: #17191c; --gt-raised: #1d2024; --gt-control: #3a3e44;
-  --gt-accent: #5b9bf0;
+  --gt-accent: #5b9bf0; --gt-positive: #4fc27a; --gt-negative: #e5566f;
 }
 @media (prefers-color-scheme: dark) {
   .gt-settings {
     --gt-text: #f2f3f5; --gt-muted: #a3a7ad; --gt-border: #2a2d32;
     --gt-surface: #17191c; --gt-raised: #1d2024; --gt-control: #3a3e44;
-    --gt-accent: #5b9bf0;
+    --gt-accent: #5b9bf0; --gt-positive: #4fc27a; --gt-negative: #e5566f;
   }
 }
 .gt-settings-intro { margin: 0 0 8px; font-size: 13px; color: var(--gt-muted); }
-.gt-section {
-  display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 32px;
-  padding: 26px 0; border-top: 1px solid var(--gt-border);
-}
-.gt-section:first-of-type { border-top: 0; padding-top: 8px; }
-.gt-section-label h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; }
-.gt-section-label p { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: var(--gt-muted); }
-.gt-section-panel {
-  display: flex; flex-direction: column; gap: 18px;
-  background: var(--gt-surface); border: 1px solid var(--gt-border);
-  border-radius: 12px; padding: 18px;
-}
-.gt-field { display: flex; flex-direction: column; gap: 6px; }
-.gt-field > label { font-size: 14px; font-weight: 500; }
-.gt-field .gt-hint { font-size: 12px; line-height: 1.5; color: var(--gt-muted); }
-.gt-settings .gt-input {
-  width: 100%; height: 36px; box-sizing: border-box; font: inherit; font-size: 13px;
-  padding: 0 12px; border-radius: 6px;
-  border: 1px solid var(--gt-control); background: var(--gt-surface); color: var(--gt-text);
-}
-.gt-settings .gt-input::placeholder { color: var(--gt-muted); }
-.gt-settings .gt-input:focus { outline: 2px solid var(--gt-accent); outline-offset: -1px; }
-.gt-settings .gt-path { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.gt-settings .gt-btn {
-  height: 36px; padding: 0 14px; font-size: 13px; border-radius: 6px;
-  border: 1px solid var(--gt-control); background: var(--gt-surface); color: var(--gt-text);
-}
-.gt-settings .gt-btn:hover:not(:disabled) { background: var(--gt-raised); }
-.gt-settings .gt-btn.ghost { border-color: transparent; background: transparent; color: var(--gt-muted); }
-.gt-settings .gt-btn.ghost:hover:not(:disabled) { background: var(--gt-raised); color: var(--gt-text); }
-.gt-settings .gt-path-pick { flex: none; }
-/* 路径字段：只读展示 + 文件夹选择按钮，路径只能通过系统选择器产生 */
-.gt-settings .gt-path-value {
-  flex: 1 1 auto; min-width: 0; height: 36px; box-sizing: border-box;
-  display: block; padding: 0 12px; line-height: 34px;
-  border: 1px solid var(--gt-control); border-radius: 6px;
-  background: var(--gt-raised); color: var(--gt-text); font-size: 13px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.gt-settings .gt-path-value.is-empty { color: var(--gt-muted); }
+/* 设置页骨架（分节 / 字段 / 页面容器）来自共用视觉层 settings-style。
+   以前这里手写了一份，反馈区外壳又写了一份，两份数值一样但随时会漂开。 */
+${settingsCss("gt", {
+  border: "var(--gt-border)",
+  card: "var(--gt-surface)",
+  text: "var(--gt-text)",
+  muted: "var(--gt-muted)",
+})}
+/* 设置页字段改用骨架的 gt-set-field 三件套后，手写的 gt-field 已无元素使用。
+ * gt-hint 仍被「提示词」「Token」两处正文引用，所以补一条独立规则，
+ * 不再依赖早已不存在的 .gt-field 祖先。 */
+.gt-hint { font-size: 12px; line-height: 1.5; color: var(--gt-muted); }
+/* 设置页里的表单控件：输入框 / 按钮 / 路径字段。
+ * 皮肤来自共用包 controlCss。这里给名字映射而不是改 DOM——gt 的搜索框、
+ * 工具栏按钮与设置页共用 .gt-input / .gt-btn，用 scope 限定后主界面不受影响。 */
+${controlCss("gt", {
+  border: "var(--gt-control)",
+  surface: "var(--gt-surface)",
+  raised: "var(--gt-raised)",
+  text: "var(--gt-text)",
+  muted: "var(--gt-muted)",
+  accent: "var(--gt-accent)",
+  scope: ".gt-settings",
+  names: {
+    input: "gt-input",
+    btn: "gt-btn",
+    btnPrimary: "gt-btn--primary",
+    btnGhost: "ghost",
+    path: "gt-path",
+    pathValue: "gt-path-value",
+    pathPick: "gt-path-pick",
+  },
+})}
 
 /* 讨论提示词：一份一行的折叠列表。默认那份只在收起时也一眼可见，
  * 因为「点讨论会用哪份」是这一节唯一不能猜的信息。 */
@@ -4475,52 +4413,24 @@ const CSS = `
 }
 .gt-settings-foot { font-size: 12px; color: var(--gt-muted); margin: 16px 0 0; }
 
-.gt-feedback-text {
-  width: 100%; min-height: 96px; resize: vertical;
-  font-family: inherit; font-size: 13px; line-height: 1.6;
-}
-/* ---- 反馈区 ---- */
-.gt-feedback-row {
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: 12px; margin-top: 6px;
-}
-.gt-feedback-count { font-variant-numeric: tabular-nums; }
-/* 额度用完时这句要能读懂，不要靠颜色区分——颜色在深浅色里不一致。 */
-.gt-feedback-quota { text-align: right; }
-/* 额度区的「重试」：长得像链接但仍是按钮，键盘可达。 */
-.gt-link-btn {
-  margin-left: 6px; padding: 0; border: 0; background: none;
-  font: inherit; font-size: 12px; color: var(--gt-accent);
-  text-decoration: underline; cursor: pointer;
-}
-.gt-link-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.gt-link-btn:focus-visible { outline: 2px solid var(--gt-accent); outline-offset: 2px; }
-.gt-feedback-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-/* <a> 当按钮用时没有 <button> 的默认盒模型，补上同样的外观。 */
-.gt-feedback-issue {
-  border: 1px solid var(--gt-border);
-  background: var(--gt-surface);
-  color: var(--gt-text);
-  text-decoration: none;
-  padding: 6px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.4;
-}
-.gt-feedback-issue:hover { background: var(--gt-raised); }
-.gt-feedback-status { margin: 10px 0 0; font-size: 13px; }
-.gt-feedback-status.is-ok { color: var(--gt-positive); font-weight: 500; }
-.gt-feedback-status.is-bad { color: var(--gt-negative); }
-/* 成功回执：按钮从「主操作」变成「已完成」——保留绿边而不是整块变绿，
- * 免得和「发送中」的忙碌态混淆；文字本身已改成「已发送」。 */
-.gt-btn.gt-feedback-sent {
-  border-color: var(--gt-positive);
-  color: var(--gt-positive);
-  background: transparent;
-  /* 继承 :disabled 的 0.45 会把它又变灰，那就白改了。 */
-  opacity: 1;
-  cursor: default;
-}
+/* ---- 反馈区 ----
+   尺寸、圆角、hover、焦点环、成功态全部由共用视觉层生成，
+   这里只把本插件的 token 映射进去。手抄的后果是六个插件各有一套外观
+   （按钮 26/30/32/34/36px），改一处漏五处。 */
+${feedbackCss("gt", {
+  border: "var(--gt-control)",
+  surface: "var(--gt-surface)",
+  raised: "var(--gt-raised)",
+  text: "var(--gt-text)",
+  muted: "var(--gt-muted)",
+  accent: "var(--gt-accent)",
+  ok: "var(--gt-positive)",
+  bad: "var(--gt-negative)",
+  radius: "6px",
+  scope: ".gt-settings",
+  // 外框卡片与设置页其余分节同底
+  card: "var(--gt-surface)",
+})}
 
 /* 工具栏分三档，断点来自实测的「装不下」宽度（内容宽 + 左右各 18px 内边距）：
  *
@@ -4541,9 +4451,6 @@ const CSS = `
 }
 @container (max-width: 594px) {
   .gt-stamp { display: none; }
-}
-@container (max-width: 720px) {
-  .gt-section { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px 0; }
 }
 @container (max-width: 520px) {
   .gt-row { padding: 8px 6px; }

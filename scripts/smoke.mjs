@@ -702,6 +702,13 @@ await check("工具栏：视图是分段控件，三个选项全部可见、单�
   const on = items.filter((n) => String(n.props.className).includes("is-on"));
   assert.equal(on.length, 1, "同一时刻只有一个视图是高亮的");
   assert.equal(textOf(on[0]), "Trending");
+  // 可访问性：分段控件是一个「组」，必须有组名，每项必须报出选中态。
+  // 力扣与工作志原来的实现完全没有这两条，读屏里就是一排孤立按钮。
+  const box = segmented(render(), "数据视图");
+  assert.equal(box.props.role, "group", "分段控件要有 role=group");
+  assert.equal(box.props["aria-label"], "数据视图", "组名必须落到 aria-label");
+  assert.equal(on[0].props["aria-pressed"], "true", "选中项要报 aria-pressed=true");
+  assert.equal(items.filter((n) => n.props["aria-pressed"] === "false").length, 2, "未选中项要报 false");
   // 单击即可切换，不需要先展开
   items[1].props.onClick();
   assert.ok(await waitFor(() => textOf(render()).includes("近 7 天新建的高增长仓库")));
@@ -3508,12 +3515,16 @@ await check("反馈：额度查不到时提供「重试」按钮", async () => {
   feedbackQuota = { status: 200, value: { remaining: 1, dailyLimit: 1, fallbackRemaining: 3 } };
 });
 
-await check("反馈：成功桥接态不被 :disabled 的 0.45 透明度糊掉", () => {
-  // 发送成功后正文清空、canSend 变 false，按钮带 disabled。.gt-btn:disabled 的
-  // opacity:0.45 会把「已发送」这条回执一起淡掉，看起来像点不动。
-  assert.match(cssCalls[0], /\.gt-btn\.gt-feedback-sent\s*\{[^}]*opacity:\s*1/);
+await check("反馈：成功态不被 :disabled 的透明度糊掉，重试链接可键盘聚焦", () => {
+  // 发送成功后正文清空、canSend 变 false，按钮带 disabled。
+  // :disabled 的半透明会把「已发送」这条回执一起淡掉，看起来像点不动，
+  // 所以成功态必须把 opacity 压回 1。
+  // 这条规则现在由共用视觉层 feedbackCss 生成（六个插件同一套）。
+  assert.match(cssCalls[0], /\.gt-feedback-sent\s*\{[^}]*opacity:\s*1/);
   // 额度区的「重试」是按钮当链接用：必须真的有键盘焦点样式。
-  assert.match(cssCalls[0], /\.gt-link-btn:focus-visible\s*\{[^}]*outline/);
+  assert.match(cssCalls[0], /\.gt-feedback-quota-retry:focus-visible\s*\{[^}]*outline/);
+  // 交互一致性的底线：内联 style 写不出 hover，所以必须是 CSS 规则。
+  assert.match(cssCalls[0], /\.gt-feedback-send:hover:not\(:disabled\)/);
 });
 
 await check("反馈：200 但正文不是我们的 JSON 时不当成功", async () => {
