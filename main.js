@@ -583,16 +583,32 @@ const KEYWORD_LIMIT = 40;
  * 收敛用户输入：控制字符折叠成空格、合并连续空白、限长。
  * 保留大小写——输入框要原样显示用户打的字。
  *
+ * 这是**匹配用**的口径（首尾空白也去掉）。不要拿它处理受控输入框的
+ * `onChange`：每敲一个字符就被 trim 一次，「react hooks」里的空格会在
+ * 敲下的瞬间被吃掉，最后得到「reacthooks」。输入框用 `sanitiseKeywordInput`。
+ *
  * @param {unknown} raw
  * @returns {string}
  */
 function normaliseKeyword(raw) {
+  return sanitiseKeywordInput(raw).trim();
+}
+
+/**
+ * 收敛受控输入框的实时输入：只做「不合法字符 → 空格」、合并连续空白、限长。
+ *
+ * **不 trim 首尾**——这是它和 `normaliseKeyword` 的唯一区别，也是关键：
+ * 用户敲到「react 」时末尾那个空格必须留在 value 里，否则下一个字符就
+ * 接在 `react` 后面变成 `reacthooks`。首尾空白在匹配时由 `normaliseKeyword` 去掉。
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function sanitiseKeywordInput(raw) {
   return String(raw === undefined || raw === null ? "" : raw)
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, KEYWORD_LIMIT)
-    .trim();
+    .slice(0, KEYWORD_LIMIT);
 }
 
 /**
@@ -4250,15 +4266,33 @@ function safeLanguage(raw) {
   return cleaned.slice(0, 40);
 }
 
+/**
+ * 周期只能取已知的值。
+ *
+ * `period` 会直接拼进快照文件名（`historyPath`）与 trending URL，而设置来自
+ * `ctx.storage`——手改过的 storage 或别的程序写进来的值可以是 `../../x`，
+ * 那是一次目录穿越写。UI 侧本来只有下拉能改，但这层归一化不能指望调用方都守规矩。
+ *
+ * 除了三个时间档，`refresh()` 还会按视图传 `rising`（新星库）与 `browse`
+ * （随便看看）：两者也各有一份快照，不能折成 daily。
+ */
+const SNAPSHOT_PERIODS = PERIODS.map((p) => p.key).concat([RISING_PERIOD.key, "browse"]);
+
+function safePeriod(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  return SNAPSHOT_PERIODS.includes(s) ? s : "daily";
+}
+
 function trendingUrl(period, language) {
   const lang = safeLanguage(language);
   const base = "https://github.com/trending" + (lang ? "/" + encodeURIComponent(lang) : "");
-  return base + "?since=" + encodeURIComponent(period);
+  return base + "?since=" + encodeURIComponent(safePeriod(period));
 }
 
 function historyPath(period, language) {
   const suffix = safeLanguage(language) || "all";
-  return HISTORY_DIR + "/" + period + "-" + suffix + ".json";
+  // period 会拼进文件名：这里再收一次口，不能只靠调用方传对。
+  return HISTORY_DIR + "/" + safePeriod(period) + "-" + suffix + ".json";
 }
 
 /** 连接层错误的判据：这类错误重放一次通常就过了，对用户也该换个说法。 */
@@ -6159,6 +6193,9 @@ function DiscoverBar({ snap, ctx }) {
   const textState = R.useState("");
   const text = textState[0];
   const setText = textState[1];
+  // 上一次 keydown 是不是输入法组字中。Enter 提交走的是浏览器的表单隐式
+  // 提交，没有 isComposing 可读，只能靠 keydown 先记一笔。
+  const composing = R.useRef(false);
   // 搜索生效时输入框要显示那个词：否则清空后看不出「现在这批是搜出来的」。
   // 空串也必须同步——「换一批」后留着旧关键词，页面就在说谎。
   R.useEffect(() => {
@@ -6190,6 +6227,9 @@ function DiscoverBar({ snap, ctx }) {
         className: "gt-search",
         onSubmit: (event) => {
           if (event && typeof event.preventDefault === "function") event.preventDefault();
+          // 组字中按 Enter 只是上屏：浏览器会顺手合成一次 submit，
+          // 这时候提交等于拿半截词去查。
+          if (composing.current) return;
           onSearch();
         },
       },
@@ -6205,6 +6245,14 @@ function DiscoverBar({ snap, ctx }) {
         // Esc 清空：输入框里最常见的「算了」，比逼用户逐个删字强。
         onKeyDown: (event) => {
           if (event && event.key === "Escape") setText("");
+          // 中文输入法组字时按 Enter 是「上屏候选」，浏览器随后会合成一次
+          // submit。这里只做标记，真正的拦截在 onSubmit（那里才是提交入口）。
+          composing.current = Boolean(event && event.isComposing);
+        },
+        // 组字结束（不论上屏还是取消）都要把标记清掉，否则之后一次普通
+        // 回车会被白白吞掉。
+        onCompositionEnd: () => {
+          composing.current = false;
         },
       }),
       h(
@@ -6259,7 +6307,9 @@ function FilterBar({ snap, total }) {
       maxLength: KEYWORD_LIMIT,
       spellCheck: false,
       onChange: (event) => {
-        const value = normaliseKeyword(event && event.target ? event.target.value : "");
+        // 用宽松版：这里不 trim，否则敲到「react 」的空格会被立刻吃掉，
+        // 下一个字符接在后面就变成「reacthooks」。首尾空白在匹配时去掉。
+        const value = sanitiseKeywordInput(event && event.target ? event.target.value : "");
         set({ keyword: value });
       },
       // Esc 清空：和「随便看看」的搜索框保持同一个手势。
@@ -8458,6 +8508,9 @@ export default function activate(ctx) {
         }
         merged.minStars = normaliseMinStars(merged.minStars);
         merged.resumeMode = normaliseResumeMode(merged.resumeMode);
+        // period 来自磁盘，会进 URL 与快照文件名：这里就收敛到枚举，
+        // 别让一个手改过的 `../../x` 一路带到写盘那一步。
+        merged.period = safePeriod(merged.period);
         // 提示词来自磁盘：可能是旧版本的空值、也可能是手改过的坏形状。
         // 归一化在这里做一次，后面所有读取点都不用再防。
         merged.prompts = normalisePrompts(merged.prompts);

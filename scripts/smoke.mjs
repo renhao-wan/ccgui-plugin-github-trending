@@ -617,6 +617,24 @@ await check("请求只打到两个已声明的 host", () => {
   assert.ok(trending.headers["User-Agent"], "应带 User-Agent");
 });
 
+await check("快照路径的 period 受白名单约束", async () => {
+  // period 直接拼进快照文件名。设置来自 ctx.storage，手改过的值可以是
+  // `../../x`——那是一次目录穿越写。同时 rising / browse 是合法值，不能折掉。
+  const src = fs.readFileSync(path.join(ROOT, "src", "main.head.js"), "utf8");
+  assert.match(src, /function safePeriod\(raw\)/, "没有 safePeriod：period 未做白名单");
+  assert.match(
+    src,
+    /const SNAPSHOT_PERIODS = PERIODS\.map\(\(p\) => p\.key\)\.concat\(\[RISING_PERIOD\.key, "browse"\]\)/,
+    "白名单漏了 rising / browse：这两类快照会被折成 daily",
+  );
+  assert.match(
+    src,
+    /function historyPath\(period, language\)[\s\S]{0,300}?safePeriod\(period\)/,
+    "historyPath 没有收口 period：目录穿越写仍然可达",
+  );
+  assert.match(src, /merged\.period = safePeriod\(merged\.period\);/, "读盘设置没归一化 period");
+});
+
 await check("快照落盘且不留 .bak", async () => {
   assert.ok(await waitFor(() => fs.existsSync(path.join(storageDir, "history", "daily-all.json"))));
   const snap = JSON.parse(fs.readFileSync(path.join(storageDir, "history", "daily-all.json"), "utf8"));
@@ -625,8 +643,29 @@ await check("快照落盘且不留 .bak", async () => {
   assert.ok(!fs.existsSync(path.join(storageDir, "history", "daily-all.json.bak")), "应清理 .bak");
 });
 
-await check("第二次刷新标出新上榜/掉榜/升降位", async () => {
-  trendingPayload = { status: 200, body: trendingHtml(day2) };
+await check("中文输入法组字时回车不提交", async () => {
+  // Enter 提交走的是表单隐式提交，事件上没有 isComposing 可读，只能靠
+  // keydown 先记一笔并在 onSubmit 拦下。不拦的话拼音搜到一半按回车，
+  // 会拿半截词直接去 GitHub 查。
+  const src = fs.readFileSync(path.join(ROOT, "src", "main.head.js"), "utf8");
+  assert.match(
+    src,
+    /const composing = R\.useRef\(false\)/,
+    "「随便看看」搜索框没有记录组字状态",
+  );
+  assert.match(
+    src,
+    /onSubmit:[\s\S]{0,300}?if \(composing\.current\) return;/,
+    "onSubmit 没拦输入法合成期的隐式提交",
+  );
+  assert.match(
+    src,
+    /onCompositionEnd:[\s\S]{0,120}?composing\.current = false/,
+    "组字结束后没清标记：之后普通回车会被白白吞掉",
+  );
+});
+
+await check("第二次刷新标出新上榜/掉榜/升降位", async () => {  trendingPayload = { status: 200, body: trendingHtml(day2) };
   const btn = findByText(render(), "刷新");
   btn.props.onClick();
   assert.ok(await waitFor(() => textOf(render()).includes("brand new repo")), "应出现新仓库");

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   KEYWORD_LIMIT,
   normaliseKeyword,
+  sanitiseKeywordInput,
   matchText,
   filterRows,
   isFiltering,
@@ -56,6 +57,22 @@ test("关键词收敛：控制字符折叠、超长截断", () => {
   assert.equal(normaliseKeyword("  x  "), "x");
   assert.equal(normaliseKeyword(null), "");
   assert.equal(normaliseKeyword("x".repeat(500)).length, KEYWORD_LIMIT);
+});
+
+test("输入框收敛不能吞掉中间空格（否则多词筛选打不出来）", () => {  // 受控 input 每敲一个字符就回写一次 value。以前的 onChange 直接调
+  // normaliseKeyword，敲到「react 」的瞬间末尾空格被 trim 掉，
+  // 下一个字符接在后面 → 「reacthooks」，多词查询永远输不进去。
+  let value = "";
+  for (const ch of "react hooks") {
+    value = sanitiseKeywordInput(value + ch);
+  }
+  assert.equal(value, "react hooks");
+  // 首尾空白由匹配口径去掉，但输入框里得留着（否则行尾打空格会被吞）
+  assert.equal(sanitiseKeywordInput(" a "), " a ");
+  assert.equal(normaliseKeyword(" a "), "a");
+  // 中间空白照样折叠成单空格
+  assert.equal(sanitiseKeywordInput("a   b"), "a b");
+  assert.equal(sanitiseKeywordInput("x".repeat(500)).length, KEYWORD_LIMIT);
 });
 
 test("matchText：缺字段不产出 undefined 字符串", () => {

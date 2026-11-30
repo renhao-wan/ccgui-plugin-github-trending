@@ -15,16 +15,32 @@ export const KEYWORD_LIMIT = 40;
  * 收敛用户输入：控制字符折叠成空格、合并连续空白、限长。
  * 保留大小写——输入框要原样显示用户打的字。
  *
+ * 这是**匹配用**的口径（首尾空白也去掉）。不要拿它处理受控输入框的
+ * `onChange`：每敲一个字符就被 trim 一次，「react hooks」里的空格会在
+ * 敲下的瞬间被吃掉，最后得到「reacthooks」。输入框用 `sanitiseKeywordInput`。
+ *
  * @param {unknown} raw
  * @returns {string}
  */
 export function normaliseKeyword(raw) {
+  return sanitiseKeywordInput(raw).trim();
+}
+
+/**
+ * 收敛受控输入框的实时输入：只做「不合法字符 → 空格」、合并连续空白、限长。
+ *
+ * **不 trim 首尾**——这是它和 `normaliseKeyword` 的唯一区别，也是关键：
+ * 用户敲到「react 」时末尾那个空格必须留在 value 里，否则下一个字符就
+ * 接在 `react` 后面变成 `reacthooks`。首尾空白在匹配时由 `normaliseKeyword` 去掉。
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function sanitiseKeywordInput(raw) {
   return String(raw === undefined || raw === null ? "" : raw)
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, KEYWORD_LIMIT)
-    .trim();
+    .slice(0, KEYWORD_LIMIT);
 }
 
 /**
